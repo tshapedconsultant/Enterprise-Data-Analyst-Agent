@@ -59,11 +59,17 @@ Built with **LangGraph** for workflow orchestration, **FastAPI** for the API, an
 
 ## 🖼️ Demo
 
-> **📸 Screenshot Placeholder**  
-> *Add a screenshot of the web interface showing agent collaboration in real-time*
+### Web Interface - Initial State
 
-> **📸 GIF Placeholder**  
-> *Add a GIF showing the streaming workflow: Supervisor → Data Analyst → Business Strategist*
+![Web Interface Initial State](docs/web-interface-initial.png)
+
+**Description:** The clean, modern web interface featuring a purple gradient header with the title **"Data Analyst"** and subtitle **"Ask anything about your data"**. The main content area displays a text input field with placeholder text guiding users to enter queries like "Analyze revenue trends for Q1 and Q2". A prominent blue **"Analyze"** button is positioned below the input field, ready to submit queries. The interface includes a stylized bar chart icon (green, red, and blue bars) with the instruction "Enter a question above to get started", providing a clear, intuitive user experience for interacting with the multi-agent system.
+
+### Web Interface - Results Display
+
+![Web Interface Results](docs/web-interface-results.png)
+
+**Description:** The application displaying strategic recommendations after processing a business query. The interface shows the output from the Business Strategist Agent, including actionable recommendations (e.g., "Action 1: Expand the distribution network by partnering with local distributors") with priority ratings (shown as numbers like "9" indicating high priority). This demonstrates the end-to-end workflow: the user submits a query, agents collaborate autonomously, and the system presents both data analysis and strategic business recommendations in a clear, actionable format.
 
 ---
 
