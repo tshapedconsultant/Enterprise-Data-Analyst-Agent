@@ -69,7 +69,7 @@ Built with **LangGraph** for workflow orchestration, **FastAPI** for the API, an
 
 ![Web Interface Results](docs/web-interface-results.png)
 
-**Description:** The application displaying strategic recommendations after processing a business query. The interface shows the output from the Business Strategist Agent, including actionable recommendations (e.g., "Action 1: Expand the distribution network by partnering with local distributors") with priority ratings (shown as numbers like "9" indicating high priority). This demonstrates the end-to-end workflow: the user submits a query, agents collaborate autonomously, and the system presents both data analysis and strategic business recommendations in a clear, actionable format.
+**Description:** The application displaying comprehensive results after processing a business query. The interface shows the complete workflow output, including data analysis insights from the Data Analyst Agent and strategic recommendations from the Business Strategist Agent. Results are presented with clear formatting, showing actionable recommendations with priority ratings (1-10 scale), strategic insights, and data-driven analysis. This demonstrates the end-to-end multi-agent collaboration: the user submits a natural language query, agents work autonomously through the Supervisor's intelligent routing, and the system presents both quantitative analysis and strategic business recommendations in a clear, actionable format.
 
 ---
 
