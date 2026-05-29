@@ -11,7 +11,7 @@ A production-minded **multi-agent system** where three specialized AI agents —
 ![LangGraph](https://img.shields.io/badge/Agentic_AI-LangGraph-FF6F00.svg)
 ![OpenAI](https://img.shields.io/badge/LLM-GPT--4o-412991.svg?logo=openai&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-112_passing-2EA043.svg)
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 
 </div>
 
@@ -448,7 +448,9 @@ Highlights from [`IMPROVEMENTS.md`](IMPROVEMENTS.md):
 
 ## 📄 License
 
-Released under the **MIT License** — see [LICENSE](LICENSE).
+Copyright © 2024-2026 **Andrés Lage** ([tshapedconsultant](https://github.com/tshapedconsultant)).
+
+Released under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE). You may use, modify, and distribute this software under the terms of the GPL-3.0, which requires that derivative works also be released under the same license.
 
 ---
 
