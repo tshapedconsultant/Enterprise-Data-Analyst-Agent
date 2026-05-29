@@ -33,6 +33,7 @@ A production-minded **multi-agent system** where three specialized AI agents —
 - [Project structure](#-project-structure)
 - [Extending the system](#-extending-the-system)
 - [Roadmap](#-roadmap)
+- [Related projects](#-related-projects)
 - [Acknowledgments & license](#-acknowledgments)
 
 ---
@@ -437,6 +438,20 @@ Highlights from [`IMPROVEMENTS.md`](IMPROVEMENTS.md):
 - **Richer visualizations** — 15+ chart types, interactive dashboards, PDF/Excel export.
 - **Enterprise features** — multi-user, audit logging, scheduled reports, horizontal scaling.
 - **AI upgrades** — autonomous task planning, persistent memory, NL→SQL, document understanding.
+
+---
+
+## 🔗 Related projects
+
+More of my work on applied, responsible, and production-minded AI — explore the full set on my [GitHub profile](https://github.com/tshapedconsultant).
+
+- **[Pandas vs Polars Benchmark](https://github.com/tshapedconsultant/Pandas-VS-Polars-Benchmark)** — A statistically rigorous (V3) performance and reliability benchmark comparing pandas and Polars. It goes beyond naive timing with explicit schemas, warmup runs, 20-run statistical testing, and Coefficient of Variation (CV) analysis to assess production reliability, then ships automated visualizations (distribution, box plots, timeseries) and executive DOCX reports from a modular, tested, modern-Python codebase.
+
+- **[Predictive Maintenance ML Pipeline](https://github.com/tshapedconsultant/Predictive-Responsible-Maintenance)** — An end-to-end predictive-maintenance system built around a Random Forest model with Responsible AI baked in. It pairs LIME/SHAP explainability with automated drift detection, fairness analysis, and bias mitigation, all wrapped in an MLOps pipeline that handles model versioning, monitoring, and automated compliance reporting.
+
+- **[ToxiChain](https://github.com/tshapedconsultant/Toxichain)** — An AI-powered dApp that moderates toxic content before it is written to the blockchain. It uses TensorFlow.js for real-time, client-side detection (preserving data privacy and sovereignty), supports multiple languages (EN/ES), handles obfuscated text, and combines content moderation with Ethereum smart contracts for digital transactions.
+
+- **[Spanish Hotel Voice Assistant](https://github.com/tshapedconsultant/adk-spanish-hotel-voice-assistant)** — A Spanish-language hotel reservation voice assistant built on Google's Gemini and Flask (with optional Redis), demonstrating conversational, voice-driven agentic workflows for a real-world booking use case.
 
 ---
 
