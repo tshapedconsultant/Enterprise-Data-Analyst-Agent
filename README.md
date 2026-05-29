@@ -445,6 +445,8 @@ Highlights from [`IMPROVEMENTS.md`](IMPROVEMENTS.md):
 
 More of my work on applied, responsible, and production-minded AI — explore the full set on my [GitHub profile](https://github.com/tshapedconsultant).
 
+- **[RAG Business Model Canvas Generator](https://github.com/tshapedconsultant/ragbmc_space)** — A Retrieval-Augmented Generation tool that produces Business Model Canvases with a database-first approach. It grounds generation in stored source data and layers in anti-hallucination validation, so the resulting canvas reflects verified inputs rather than fabricated content.
+
 - **[Pandas vs Polars Benchmark](https://github.com/tshapedconsultant/Pandas-VS-Polars-Benchmark)** — A statistically rigorous (V3) performance and reliability benchmark comparing pandas and Polars. It goes beyond naive timing with explicit schemas, warmup runs, 20-run statistical testing, and Coefficient of Variation (CV) analysis to assess production reliability, then ships automated visualizations (distribution, box plots, timeseries) and executive DOCX reports from a modular, tested, modern-Python codebase.
 
 - **[Predictive Maintenance ML Pipeline](https://github.com/tshapedconsultant/Predictive-Responsible-Maintenance)** — An end-to-end predictive-maintenance system built around a Random Forest model with Responsible AI baked in. It pairs LIME/SHAP explainability with automated drift detection, fairness analysis, and bias mitigation, all wrapped in an MLOps pipeline that handles model versioning, monitoring, and automated compliance reporting.
