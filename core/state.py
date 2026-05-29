@@ -5,8 +5,7 @@ This module defines the state schema and state management utilities used
 throughout the LangGraph workflow.
 """
 
-from typing import Annotated, Sequence, Optional, TypedDict
-from operator import add
+from typing import Sequence, Optional, TypedDict
 from langchain_core.messages import BaseMessage
 
 
@@ -26,8 +25,13 @@ class AgentState(TypedDict):
         reasoning: Supervisor's reasoning for the last routing decision
         raw_data: Structured data that the Data_Analyst is working with (for Business_Strategist to use)
     """
-    # Use operator.add as reducer for messages - this tells LangGraph how to merge message sequences
-    messages: Annotated[Sequence[BaseMessage], add]
+    # NOTE: messages uses LangGraph's default "overwrite" channel (no reducer).
+    # Every node in this workflow returns the FULL accumulated message list
+    # (i.e. ``state["messages"] + new_messages``). Pairing that with an
+    # ``operator.add`` reducer would make LangGraph append the full list onto
+    # the existing one, duplicating the entire history on every step. Overwrite
+    # semantics are the correct match for nodes that return the complete list.
+    messages: Sequence[BaseMessage]
     next_agent: Optional[str]
     iteration_count: int
     last_error: Optional[str]
@@ -92,6 +96,10 @@ def merge_partial_state(state: AgentState, partial: dict) -> AgentState:
     # Update reasoning if provided
     if "reasoning" in partial:
         updated["reasoning"] = partial["reasoning"]
+    
+    # Update raw_data if provided (structured data passed to Business_Strategist)
+    if "raw_data" in partial:
+        updated["raw_data"] = partial["raw_data"]
     
     return updated
 

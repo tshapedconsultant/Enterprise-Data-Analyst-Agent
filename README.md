@@ -1,329 +1,455 @@
-# Enterprise Data Analyst Agent
+<div align="center">
 
-![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)
-![FastAPI](https://img.shields.io/badge/FastAPI-Production--Ready-green.svg)
-![LangGraph](https://img.shields.io/badge/Agentic_AI-LangGraph-orange.svg)
-![OpenAI](https://img.shields.io/badge/LLM-GPT--4-purple.svg)
+# 🧠 Enterprise Data Analyst Agent
 
-> 
+### Turn plain-English business questions into autonomous, multi-step AI analysis.
 
-**This system turns natural language business questions into automated multi-step AI workflows using specialized agents that collaborate autonomously.**
+A production-minded **multi-agent system** where three specialized AI agents — a **Supervisor**, a **Data Analyst**, and a **Business Strategist** — collaborate to analyze data and deliver prioritized, actionable recommendations.
 
----
+![Python](https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688.svg?logo=fastapi&logoColor=white)
+![LangGraph](https://img.shields.io/badge/Agentic_AI-LangGraph-FF6F00.svg)
+![OpenAI](https://img.shields.io/badge/LLM-GPT--4o-412991.svg?logo=openai&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-112_passing-2EA043.svg)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
-## 💡 Why This Project Matters
-
-This project demonstrates **real-world Agentic AI design**: autonomous decision-making, multi-agent collaboration, tool use, and workflow orchestration — all core competencies for modern AI engineering roles. It showcases how to build production-ready systems where multiple specialized agents work together intelligently, making this an excellent portfolio piece for roles in applied AI, ML engineering, and agentic systems development.
-
----
-
-## 📋 Quick Overview
-
-A production-ready **multi-agent system** that demonstrates **Agentic AI** principles. Ask a business question in plain English, and watch three specialized AI agents collaborate:
-
-1. **Supervisor Agent** → Routes the task intelligently
-2. **Data Analyst Agent** → Performs analysis using tools
-3. **Business Strategist Agent** → Provides strategic recommendations
-
-Built with **LangGraph** for workflow orchestration, **FastAPI** for the API, and **OpenAI GPT-4** for agent intelligence. Perfect for demonstrating autonomous agent behavior, tool use, and multi-agent collaboration.
+</div>
 
 ---
 
-## 🎬 How It Works: End-to-End Example
+## Table of Contents
 
-**User Query:** *"Analyze Q1 revenue trends and propose strategies"*
+- [Why this project](#-why-this-project)
+- [How it works](#-how-it-works)
+- [Demo](#️-demo)
+- [Architecture](#-architecture)
+- [Quick start](#-quick-start)
+- [Usage](#-usage)
+- [API reference](#-api-reference)
+- [Configuration](#-configuration)
+- [Security](#️-security)
+- [Compliance (GDPR · EU AI Act · NIS2)](#-compliance-gdpr--eu-ai-act--nis2)
+- [Testing](#-testing)
+- [Project structure](#-project-structure)
+- [Extending the system](#-extending-the-system)
+- [Roadmap](#-roadmap)
+- [Acknowledgments & license](#-acknowledgments)
 
+---
+
+## 💡 Why this project
+
+This project is a hands-on demonstration of **real-world Agentic AI design** — autonomous decision-making, multi-agent collaboration, tool use, and workflow orchestration. These are core competencies for modern applied-AI and ML-engineering roles.
+
+What makes it stand out as a portfolio piece:
+
+- **A true supervisor-worker pattern** built on LangGraph, not a single prompt pretending to be agents.
+- **Tool use with a hardened sandbox** — analysis code is statically validated with an *allowlist* before it runs.
+- **Structured, schema-validated outputs** — routing decisions and strategy recommendations are Pydantic models, not free-form text that has to be regex-parsed.
+- **Real engineering rigor** — 112 passing tests, graceful error handling, streaming API, and an honest [compliance gap analysis](#-compliance-gdpr--eu-ai-act--nis2) for GDPR, the EU AI Act, and NIS2.
+
+---
+
+## 🎬 How it works
+
+Ask one question in plain English; three agents collaborate to answer it.
+
+> **User query:** *"Analyze Q1 revenue trends and propose strategies."*
+
+```text
+1. Supervisor receives the query
+   └─ Decides: "Needs data analysis first"  →  routes to Data Analyst
+
+2. Data Analyst runs analysis
+   └─ Calls execute_python_analysis (sandboxed)
+   └─ Returns: "ANALYSIS: Q1 Revenue = $2.3M, Q2 = $2.8M (+21.7%)"
+
+3. Supervisor sees analysis is complete
+   └─ Decides: "Now needs strategy"  →  routes to Business Strategist
+
+4. Business Strategist turns insight into action
+   └─ Produces 3 prioritized actions (rated 1–10) + a summary
+
+5. Supervisor sees analysis + strategy are done  →  FINISH
 ```
-1. Supervisor Agent receives query
-   → Decides: "Needs data analysis first"
-   → Routes to: Data Analyst Agent
 
-2. Data Analyst Agent executes analysis
-   → Uses execute_python_analysis tool
-   → Returns: "ANALYSIS: Q1 Revenue = $2.3M, Q2 = $2.8M (+21.7%)"
-
-3. Supervisor Agent sees analysis complete
-   → Decides: "Now needs strategic recommendations"
-   → Routes to: Business Strategist Agent
-
-4. Business Strategist Agent analyzes insights
-   → Generates 3 strategic actions with priority ratings (1-10)
-   → Returns: "STRATEGY: {actions: [...], summary: '...'}"
-
-5. Workflow completes → User receives complete analysis + strategies
-```
-
-**Result:** The user gets both data insights and actionable business recommendations, all from a single natural language query.
+**Result:** the user receives both the quantitative analysis *and* prioritized, data-grounded business recommendations — from a single sentence.
 
 ---
 
 ## 🖼️ Demo
 
-### Web Interface - Initial State
+### Web interface — initial state
 
 ![Web Interface Initial State](docs/web-interface-initial.png)
 
-**Description:** The clean, modern web interface featuring a purple gradient header with the title **"Data Analyst"** and subtitle **"Ask anything about your data"**. The main content area displays a text input field with placeholder text guiding users to enter queries like "Analyze revenue trends for Q1 and Q2". A prominent blue **"Analyze"** button is positioned below the input field, ready to submit queries. The interface includes a stylized bar chart icon (green, red, and blue bars) with the instruction "Enter a question above to get started", providing a clear, intuitive user experience for interacting with the multi-agent system.
+A clean, modern interface: enter a business question (e.g. *"Analyze revenue trends for Q1 and Q2"*) and hit **Analyze**. Example chips help you get started.
 
-### Web Interface - Results Display
+### Web interface — results display
 
 ![Web Interface Results](docs/web-interface-results.png)
 
-**Description:** The application displaying comprehensive results after processing a business query. The interface shows the complete workflow output, including data analysis insights from the Data Analyst Agent and strategic recommendations from the Business Strategist Agent. Results are presented with clear formatting, showing actionable recommendations with priority ratings (1-10 scale), strategic insights, and data-driven analysis. This demonstrates the end-to-end multi-agent collaboration: the user submits a natural language query, agents work autonomously through the Supervisor's intelligent routing, and the system presents both quantitative analysis and strategic business recommendations in a clear, actionable format.
+Results stream in real time as the agents work. The Data Analyst's findings and the Business Strategist's recommendations are rendered as prioritized cards with 1–10 impact ratings.
 
 ---
 
-## 🤖 Agent Architecture
+## 🏗 Architecture
 
-### Three Specialized Agents
+A LangGraph state machine. The **Supervisor** is the entry point and the only router; workers always return to it, and it decides whether to continue or `FINISH`.
 
-| Agent | Role | Capabilities |
-|-------|------|-------------|
-| **Supervisor** | Orchestrator | Makes autonomous routing decisions based on context |
-| **Data Analyst** | Analyst | Performs statistical analysis using specialized tools |
-| **Business Strategist** | Strategist | Generates actionable recommendations with priority ratings |
+```mermaid
+flowchart TD
+    A([User Query]) --> S[Supervisor<br/>routing agent]
+    S -->|needs analysis| DA[Data Analyst<br/>execute_python_analysis]
+    S -->|needs strategy| BS[Business Strategist<br/>3 rated actions]
+    S -->|complete| END([FINISH])
+    DA --> S
+    BS --> S
 
-### Key Capabilities
+    style S fill:#FF6F00,color:#fff
+    style DA fill:#003366,color:#fff
+    style BS fill:#00CC66,color:#fff
+    style END fill:#4F4F4F,color:#fff
+```
 
-- ✅ **Autonomous Decision Making** - Agents make independent routing and analysis decisions
-- ✅ **Tool Use & Function Calling** - Agents autonomously select and use appropriate tools
-- ✅ **Multi-Agent Collaboration** - Agents communicate and build upon each other's work
-- ✅ **LangGraph Orchestration** - Advanced workflow management for agent coordination
-- ✅ **State Management** - Complex state handling across agent interactions
-- ✅ **Streaming API** - Real-time event streaming via FastAPI
+### The three agents
+
+| Agent | Role | What it does |
+| --- | --- | --- |
+| **Supervisor** | Orchestrator | Reads the conversation and decides the next step via **structured output** (`Data_Analyst`, `Business_Strategist`, or `FINISH`). Includes loop-detection and hard iteration limits. |
+| **Data Analyst** | Analyst | Always calls the `execute_python_analysis` tool, preserves the `ANALYSIS:` prefix, and surfaces structured `DATA:` for downstream use. |
+| **Business Strategist** | Strategist | Consumes the analysis and emits a **schema-validated** set of exactly 3 actions, each with a 1–10 priority rating and rationale, plus a summary. |
+
+### How control flow stays safe
+
+- **Hard iteration cap** (`max_iterations`) prevents runaway loops.
+- **Completion detection** — once both `ANALYSIS:` and `STRATEGY:` exist, the workflow finishes.
+- **Repetition guard** — if the same worker is routed to repeatedly without producing output, the supervisor forces `FINISH`.
+- **Overwrite message channel** — every node returns the full conversation, and the state channel uses overwrite semantics (no reducer), so message history accumulates exactly once per step.
+
+### Tech stack
+
+| Layer | Technology |
+| --- | --- |
+| Orchestration | [LangGraph](https://github.com/langchain-ai/langgraph) (`StateGraph`) |
+| LLM framework | [LangChain](https://www.langchain.com/) + structured outputs |
+| Model | OpenAI **GPT-4o** (configurable) |
+| API | [FastAPI](https://fastapi.tiangolo.com/) with NDJSON streaming |
+| Data | pandas + openpyxl (mock Excel workbook with 5 sheets) |
+| Validation | Pydantic v2 |
+| Tests | pytest (112 tests) |
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick start
 
 ### Prerequisites
 
-- Python 3.10+
-- OpenAI API key
+- Python **3.10+**
+- An **OpenAI API key**
 
 ### Installation
 
 ```bash
-# 1. Clone repository
-git clone <repository-url>
-cd data-analyst-agent
+# 1. Clone
+git clone https://github.com/tshapedconsultant/Enterprise-Data-Analyst-Agent.git
+cd Enterprise-Data-Analyst-Agent
 
-# 2. Create virtual environment
+# 2. Create & activate a virtual environment
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+source venv/bin/activate          # Windows: venv\Scripts\activate
 
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Set API key
-export OPENAI_API_KEY="your-api-key-here"  # Windows: $env:OPENAI_API_KEY="..."
+# 4. Configure your API key
+cp .env.example .env              # then edit .env and set OPENAI_API_KEY
+#   or export it directly:
+export OPENAI_API_KEY="sk-..."    # Windows: $env:OPENAI_API_KEY="sk-..."
 
-# 5. Run server
+# 5. Run the server
 python main.py
 ```
 
-**Access the web interface:** `http://127.0.0.1:8000`
+Then open **http://127.0.0.1:8000** in your browser. The server validates that `OPENAI_API_KEY` is set and exits with a helpful message if it isn't.
 
 ---
 
 ## 📖 Usage
 
-### Web Interface (Recommended)
+### Web interface (recommended)
 
-Simply open `http://127.0.0.1:8000` in your browser:
+Open **http://127.0.0.1:8000** and:
 
-- Type questions in plain English
-- Watch agents collaborate in real-time
-- See streaming results as agents work
-- Get both analysis and strategic recommendations
+- Type a question in plain English (or click an example chip).
+- Watch the agents collaborate, streamed in real time.
+- Read the analysis and the prioritized strategy cards.
 
-### API Usage
+### Example queries
 
-**Run Analysis:**
-```bash
-curl -X POST http://127.0.0.1:8000/run \
-  -H "Content-Type: application/json" \
-  -d '{
-    "query": "Analyze revenue trends for Q1 and Q2",
-    "max_iterations": 10
-  }'
-```
-
-**Streaming Response (NDJSON):**
-```json
-{"type": "start", "data": "Workflow started: ..."}
-{"type": "decision", "agent": "Supervisor", "decision": "Data_Analyst", "reasoning": "..."}
-{"type": "action", "agent": "Data_Analyst", "output": "ANALYSIS: ..."}
-{"type": "decision", "agent": "Supervisor", "decision": "Business_Strategist", "reasoning": "..."}
-{"type": "action", "agent": "Business_Strategist", "output": "STRATEGY: ..."}
-{"type": "finish", "data": "Workflow completed successfully"}
-```
-
-**API Docs:** `http://localhost:8000/docs`
-
----
-
-## 📝 Example Queries
-
-- *"Analyze the profit margins for the last quarter"*
+- *"Analyze the profit margins for the last quarter."*
 - *"What are the revenue trends for Q1 and Q2?"*
 - *"Our sales dropped 15% last month. Analyze and suggest recovery strategies."*
-- *"Analyze quarterly revenue trends for the past 4 quarters and provide strategic recommendations"*
+- *"Analyze quarterly revenue trends for the past 4 quarters and provide strategic recommendations."*
 
 ---
 
-## 📁 Project Structure
+## 🔌 API reference
 
-```
-enterprise-data-analyst-agent/
-├── agents/                    # Agent implementations
-│   ├── __init__.py           # Agent exports
-│   ├── supervisor.py         # Supervisor routing agent (orchestrates workflow)
-│   └── worker.py             # Worker agent base classes (Data_Analyst, Business_Strategist)
-│
-├── api/                       # FastAPI application
-│   ├── __init__.py
-│   └── routes.py             # API endpoints (/run, /health, /)
-│
-├── config/                    # Configuration management
-│   ├── __init__.py
-│   └── settings.py           # Application settings (LLM config, API settings)
-│
-├── core/                      # Core state management
-│   ├── __init__.py
-│   └── state.py              # AgentState TypedDict and state utilities
-│
-├── tools/                     # Analysis tools and security
-│   ├── __init__.py
-│   ├── analysis_tools.py     # execute_python_analysis tool (with Excel support)
-│   └── security.py           # Code safety validation (AST parsing)
-│
-├── utils/                     # Utility functions
-│   ├── __init__.py
-│   ├── logging_config.py    # Logging setup
-│   └── query_validator.py    # Query validation (absurd/ambiguous detection)
-│
-├── workflow/                  # Workflow orchestration
-│   ├── __init__.py
-│   └── team.py               # EnterpriseDataTeam (LangGraph workflow)
-│
-├── examples/                  # Example files and mock data
-│   ├── __init__.py
-│   ├── example_usage.py      # Usage examples
-│   └── mock_business_data.xlsx  # Mock Excel data (5 sheets: Revenue, Sales, ROI, etc.)
-│
-├── tests/                     # Test suite
-│   ├── __init__.py
-│   ├── conftest.py           # Pytest fixtures
-│   ├── test_agents.py        # Agent unit tests
-│   ├── test_api.py           # API integration tests
-│   ├── test_workflow.py      # Workflow integration tests
-│   ├── test_state.py         # State management tests
-│   ├── test_analysis_tools.py # Tool tests
-│   └── test_security.py      # Security validation tests
-│
-├── static/                    # Web interface (minimalist UI)
-│   ├── index.html            # Main HTML interface
-│   ├── app.js                # Frontend JavaScript (streaming, strategy rendering)
-│   └── style.css             # Minimalist styling
-│
-├── main.py                    # Application entry point
-├── requirements.txt           # Python dependencies
-├── IMPROVEMENTS.md           # V2 roadmap and enhancements
-├── LICENSE                    # License file
-└── README.md                 # This file
+Interactive docs are available at **http://127.0.0.1:8000/docs**.
+
+### `GET /health`
+
+Returns service status and a UTC timestamp.
+
+```json
+{ "status": "healthy", "timestamp": "2026-05-28T20:20:53.705574+00:00", "version": "1.0.0" }
 ```
 
-### Key Components Explained
+### `POST /run`
 
-- **`agents/`**: Implements the three-agent system (Supervisor, Data_Analyst, Business_Strategist)
-- **`workflow/team.py`**: LangGraph orchestration - manages agent routing and state transitions
-- **`tools/analysis_tools.py`**: Core analysis tool with Excel data integration (pandas-based)
-- **`core/state.py`**: TypedDict-based state management for LangGraph workflows
-- **`utils/query_validator.py`**: Prevents absurd queries and detects ambiguous inputs
-- **`examples/mock_business_data.xlsx`**: Mock business data with 5 sheets (Quarterly Revenue, Monthly Sales, ROI Analysis, Regional Performance, Summary)
-- **`static/`**: Minimalist web interface with real-time streaming and strategy visualization
+Executes the multi-agent workflow and **streams** events as newline-delimited JSON (NDJSON).
 
----
+**Request body**
 
-## 🎓 Learning Objectives
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `query` | string | — (required) | 1–5000 chars |
+| `max_iterations` | int | `10` | 1–50 |
+| `message_window` | int | `8` | 1–50 |
 
-This project demonstrates **DeepLearning.AI's Advanced AI** concepts:
+```bash
+curl -N -X POST http://127.0.0.1:8000/run \
+  -H "Content-Type: application/json" \
+  -d '{ "query": "Analyze revenue trends for Q1 and Q2", "max_iterations": 10 }'
+```
 
-1. **Agent Architecture** - Supervisor-worker pattern with specialized roles
-2. **Autonomous Decision Making** - Agents routing tasks independently
-3. **Tool Integration** - Agents using tools to perform analysis
-4. **Workflow Orchestration** - LangGraph managing multi-step workflows
-5. **State Management** - Complex state handling across agents
-6. **Error Handling** - Robust error handling in agent workflows
+**Streaming response (NDJSON)**
+
+```json
+{"type": "start",    "data": "Workflow started: ..."}
+{"type": "decision", "agent": "Supervisor", "decision": "Data_Analyst", "reasoning": "..."}
+{"type": "action",   "agent": "Data_Analyst", "output": "ANALYSIS: ..."}
+{"type": "decision", "agent": "Supervisor", "decision": "Business_Strategist", "reasoning": "..."}
+{"type": "action",   "agent": "Business_Strategist", "output": "STRATEGY: ..."}
+{"type": "finish",   "data": "Workflow completed successfully"}
+```
+
+**Status codes**
+
+| Code | Meaning |
+| --- | --- |
+| `200` | Streaming response started |
+| `400` | Query rejected as absurd/unrelated to data analysis |
+| `422` | Request failed validation (e.g. empty query) |
+| `500` | Unexpected server error |
+
+### `GET /`
+
+Serves the bundled web interface (HTML).
 
 ---
 
 ## 🔧 Configuration
 
-Key settings in `config/settings.py`:
+All settings live in [`config/settings.py`](config/settings.py) and can be overridden with environment variables.
 
-- `MAX_ITERATIONS_DEFAULT`: Maximum workflow iterations (default: 10)
-- `MESSAGE_WINDOW`: Conversation history window (default: 8)
-- `DEFAULT_MODEL`: LLM model (default: "gpt-4o")
+### Environment variables
 
-Environment variables:
-- `OPENAI_API_KEY`: Required - Your OpenAI API key
-- `API_HOST`: Server host (default: "127.0.0.1")
-- `API_PORT`: Server port (default: 8000)
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `OPENAI_API_KEY` | ✅ | — | OpenAI API key for all agents |
+| `ANTHROPIC_API_KEY` | ❌ | — | Optional, for Claude models |
+| `GOOGLE_API_KEY` | ❌ | — | Optional, for Gemini models |
+| `API_HOST` | ❌ | `127.0.0.1` | Server host (`0.0.0.0` exposes all interfaces) |
+| `API_PORT` | ❌ | `8000` | Server port |
+| `CORS_ORIGINS` | ❌ | `localhost:8000`, `127.0.0.1:8000` | Comma-separated allowed origins |
+| `LOG_LEVEL` | ❌ | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+
+### Key constants
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `MAX_ITERATIONS_DEFAULT` | `10` | Hard cap on workflow iterations |
+| `MESSAGE_WINDOW` | `8` | Sliding window of conversation history |
+| `DEFAULT_MODEL` | `gpt-4o` | LLM used by all agents |
+| `LLM_TEMPERATURE` | `0.0` | Deterministic outputs |
 
 ---
 
 ## 🛡️ Security
 
-- **Code Validation**: AST parsing before execution
-- **Forbidden Modules**: Blocks dangerous imports (os, sys, subprocess)
-- **Input Validation**: Pydantic models validate all API inputs
-- **Sandboxed Execution**: Isolated code execution (mocked in demo)
+User-supplied analysis code is statically validated (AST parsing) **before** execution. The sandbox uses an **allowlist** strategy rather than a denylist — unknown constructs fail closed instead of slipping through.
+
+- **Import allowlist** — only vetted modules (`pandas`, `numpy`, `math`, `statistics`, ...) can be imported. Anything else (e.g. `importlib`, `ctypes`, `pickle`, `socket`) is rejected by default. A denylist would silently allow whatever was forgotten.
+- **Targeted dunder blocking** — only the specific double-underscore attributes used for sandbox escapes (`__class__`, `__globals__`, `__subclasses__`, `__bases__`, ...) are blocked. Legitimate code such as `df.__len__()` or `if __name__ == "__main__"` is no longer over-blocked.
+- **Dangerous builtins blocked** — `eval`, `exec`, `compile`, `open`, `__import__`, `getattr`, etc. are rejected regardless of imports.
+- **Input validation** — all API inputs are validated by Pydantic models (length limits, ranges).
+- **Secrets hygiene** — API keys come only from environment variables; `.env` is git-ignored.
+- **Restricted CORS** — origins are explicit; the unsafe `"*" + credentials` combination is never shipped.
+- **No internal error leakage** — deliberate HTTP errors propagate with the right status code; unexpected errors are logged server-side without dumping stack traces to clients.
+
+The allowlist, dangerous-dunder set, and blocked builtins are all configurable in `config/settings.py` via `ALLOWED_MODULES`, `DANGEROUS_DUNDERS`, and `DANGEROUS_BUILTINS`.
+
+```python
+from tools.security import check_code_safety
+
+check_code_safety("import pandas as pd")        # (True, None)
+check_code_safety("import os")                  # (False, "Import of 'os' is not allowed ...")
+check_code_safety("().__class__.__bases__")     # (False, "Access to dangerous attribute ...")
+```
+
+> **Note:** code execution is *mocked* in this demo. For production, run validated code inside a real isolated sandbox (separate process/container with resource limits).
 
 ---
 
-## 🧪 Development
+## 📜 Compliance (GDPR · EU AI Act · NIS2)
 
-### Adding New Agents
+> **Status: demonstration system.** This project is a portfolio/demo and is **not certified or production-compliant** out of the box. This section maps the system to the three EU frameworks most relevant to an enterprise AI data-analysis tool, states what the codebase already supports, and lists what must be added before any production / EU deployment. Treat it as a gap analysis, not a compliance attestation. It is not legal advice.
 
-1. Create worker class in `agents/worker.py` extending `WorkerAgent`
-2. Add to `VALID_AGENTS` in `config/settings.py`
-3. Update supervisor routing in `agents/supervisor.py`
-4. Add agent node to workflow graph in `workflow/team.py`
+### 🇪🇺 GDPR (Regulation (EU) 2016/679 — data protection)
 
-### Adding New Tools
+Relevant because the system processes user queries (which may contain personal data) and sends them to a third-party processor (OpenAI).
 
-1. Create tool function in `tools/analysis_tools.py` using `@tool` decorator
-2. Add security validation if needed using `tools/security.py`
-3. Assign the tool to the appropriate agent during agent initialization
+| Principle (Art.) | Current posture | Required for production |
+| --- | --- | --- |
+| **Data minimisation (Art. 5(1)(c))** | Queries capped at 5,000 chars; only the query text is processed; no user profiles stored | Strip/redact personal data (PII) from queries before LLM calls; document fields collected |
+| **Lawful basis & transparency (Art. 6, 13–14)** | Demo uses mock data only | Privacy notice, consent/legitimate-interest record, purpose limitation |
+| **Storage limitation (Art. 5(1)(e))** | Stateless — no persistence of queries or results | Define retention periods + automatic deletion if logs/DB are added |
+| **Right to erasure / access (Art. 15–17)** | N/A (no storage) | Data-subject request workflow once persistence exists |
+| **International transfers (Art. 44–49)** | Data is sent to OpenAI (may be processed outside the EU) | Sign a Data Processing Agreement (DPA) with the LLM provider; rely on SCCs / EU data residency; record transfers |
+| **Records of processing (Art. 30)** | Not present | Maintain a RoPA; complete a DPIA (high-risk automated processing) |
+| **Security of processing (Art. 32)** | AST sandbox, input validation, secrets via env vars, restricted CORS | Encryption at rest/in transit, access control, audit logging |
+
+### 🤖 EU AI Act (Regulation (EU) 2024/1689)
+
+The Act is risk-based. This system is a **general business-analytics assistant**, most likely **limited / minimal risk** — but classification depends on *use*. It becomes **high-risk** if deployed for purposes in Annex III (e.g. creditworthiness/credit scoring, employment decisions, essential-service eligibility).
+
+- **Prohibited uses (Art. 5):** must not be used for social scoring, manipulative practices, etc.
+- **Transparency for limited-risk AI (Art. 50):** users must be informed they are interacting with an AI system. *Gap:* add a clear "AI-generated — verify before acting" disclosure in the UI/API responses.
+- **GPAI / foundation models (Art. 53+):** the underlying GPT model is a general-purpose AI model; obligations sit primarily with the model provider (OpenAI), but downstream deployers must use it within its documented intended use.
+- **If used for a high-risk purpose**, the deployer must additionally provide: a risk-management system, data governance, technical documentation (Annex IV), **automatic event logging**, **human oversight** (Art. 14), accuracy/robustness measures, and a conformity assessment.
+  - *Supports human oversight today:* the Supervisor's routing decisions and each agent's output are streamed and surfaced to the user, and recommendations are advisory (rated, not auto-actioned).
+  - *Gaps:* immutable audit logs, model/version & dataset documentation, accuracy metrics, and a documented human-in-the-loop sign-off step.
+
+### 🔐 NIS2 (Directive (EU) 2022/2555 — cybersecurity)
+
+Applies if the operating organisation is an essential/important entity. Maps to the system's operational security:
+
+| NIS2 area (Art. 21) | Current posture | Required for production |
+| --- | --- | --- |
+| **Secure development** | AST allowlist sandbox, Pydantic validation, dependency pinning in `requirements.txt`, test suite | SAST/DAST, dependency vulnerability scanning (e.g. `pip-audit`), SBOM |
+| **Access control & crypto** | Secrets only via environment variables; CORS restricted to explicit origins (no `*`+credentials) | AuthN/AuthZ on the API, TLS termination, rate limiting, secrets manager |
+| **Logging & monitoring** | Structured logging via `utils/logging_config.py` | Centralised, tamper-evident audit logs + alerting |
+| **Incident handling & reporting** | Graceful error handling, no internal stack traces leaked to clients | Documented incident-response plan; NIS2 early-warning (24h) / report (72h) procedures |
+| **Business continuity / supply chain** | Stateless, restartable service | Backups, DR plan, vendor (LLM provider) risk assessment |
+
+### ✅ Production compliance checklist
+
+- [ ] Add **AI-interaction disclosure** to UI and API responses (EU AI Act Art. 50)
+- [ ] Add **authentication, authorization, and rate limiting** to the API
+- [ ] **PII detection/redaction** on inbound queries before LLM calls
+- [ ] **Immutable audit logging** of inputs, routing decisions, and outputs
+- [ ] Sign a **DPA** with the LLM provider; confirm EU data residency / SCCs
+- [ ] Complete a **DPIA** and maintain a **Record of Processing Activities (RoPA)**
+- [ ] Define **data retention & deletion** policies once persistence is added
+- [ ] Add **dependency/vulnerability scanning** (`pip-audit`) and generate an **SBOM**
+- [ ] Document a **human-oversight / sign-off** step before recommendations are acted on
+- [ ] Establish an **incident-response plan** with NIS2 reporting timelines
 
 ---
 
-## 🤝 Contributing
+## 🧪 Testing
 
-This is a portfolio project. For improvements:
+The suite covers agents, the API, the workflow, state management, analysis tools, and security validation.
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes with clear commits
-4. Submit a pull request
+```bash
+# Run everything
+pytest
+
+# Focused runs
+pytest tests/test_security.py -v        # sandbox allowlist & dunder rules
+pytest tests/test_workflow.py           # LangGraph orchestration
+pytest tests/test_api.py                # FastAPI endpoints
+```
+
+Current status: **112 passing**. The security suite alone covers allowlisted vs. unknown imports, benign vs. dangerous dunders, dangerous builtins, and reason reporting.
+
+---
+
+## 📁 Project structure
+
+```text
+Enterprise-Data-Analyst-Agent/
+├── agents/                     # Agent implementations
+│   ├── supervisor.py           # Supervisor routing agent (structured output)
+│   └── worker.py               # WorkerAgent base + Data_Analyst & Business_Strategist
+├── api/
+│   └── routes.py               # FastAPI endpoints: /run (stream), /health, /
+├── config/
+│   └── settings.py             # Settings + security allowlists (env-driven)
+├── core/
+│   └── state.py                # AgentState (TypedDict) + state utilities
+├── tools/
+│   ├── analysis_tools.py       # execute_python_analysis (+ Excel) & chart config
+│   └── security.py             # AST allowlist sandbox (check_code_safety)
+├── utils/
+│   ├── logging_config.py       # Structured logging
+│   └── query_validator.py      # Absurd / ambiguous query detection
+├── workflow/
+│   └── team.py                 # EnterpriseDataTeam — the LangGraph workflow
+├── examples/
+│   ├── example_usage.py
+│   └── mock_business_data.xlsx # 5 sheets: Revenue, Sales, ROI, Regional, Summary
+├── static/                     # Web UI (index.html, app.js, style.css)
+├── tests/                      # 112 tests
+├── docs/                       # Screenshots used in this README
+├── main.py                     # Entry point (validates keys, runs uvicorn)
+├── requirements.txt
+└── README.md
+```
+
+---
+
+## 🧩 Extending the system
+
+**Add a new agent**
+
+1. Create a worker class in `agents/worker.py` that extends `WorkerAgent`.
+2. Add its name to `VALID_AGENTS` in `config/settings.py`.
+3. Teach the supervisor to route to it (`agents/supervisor.py`).
+4. Register it as a node in the workflow graph (`workflow/team.py`).
+
+**Add a new tool**
+
+1. Define a function decorated with `@tool` in `tools/analysis_tools.py`.
+2. Validate any executed code with `tools/security.py`.
+3. Attach the tool to the relevant agent at initialization.
+
+---
+
+## 🗺 Roadmap
+
+Highlights from [`IMPROVEMENTS.md`](IMPROVEMENTS.md):
+
+- **Real data integration** — databases (PostgreSQL/MySQL/MongoDB), SaaS APIs, and file uploads.
+- **Advanced analytics** — hypothesis testing, regression, forecasting, anomaly detection.
+- **Richer visualizations** — 15+ chart types, interactive dashboards, PDF/Excel export.
+- **Enterprise features** — multi-user, audit logging, scheduled reports, horizontal scaling.
+- **AI upgrades** — autonomous task planning, persistent memory, NL→SQL, document understanding.
 
 ---
 
 ## 🙏 Acknowledgments
 
-- **DeepLearning.AI** - Advanced AI: Agentic AI and Multi-Agents course
+- **DeepLearning.AI** — *Advanced AI: Agentic AI and Multi-Agents*
 - Built with [LangChain](https://www.langchain.com/) and [LangGraph](https://github.com/langchain-ai/langgraph)
-- API framework: [FastAPI](https://fastapi.tiangolo.com/)
-- LLM: OpenAI GPT-4
-
----
+- API by [FastAPI](https://fastapi.tiangolo.com/) · LLM by OpenAI GPT-4o
 
 ## 📄 License
 
-This project is open source and available for portfolio use.
+Released under the **MIT License** — see [LICENSE](LICENSE).
 
 ---
 
-**Note**: This is a demonstration system. For production use, implement real sandboxed execution, database persistence, authentication, rate limiting, and comprehensive testing.
+> **Note:** This is a demonstration system. For production use, add real sandboxed execution, database persistence, authentication, rate limiting, audit logging, and the compliance controls listed above.

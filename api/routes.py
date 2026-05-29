@@ -8,8 +8,8 @@ multi-agent data analysis system.
 import json
 import logging
 import asyncio
-from datetime import datetime
-from typing import Generator
+from datetime import datetime, timezone
+from typing import AsyncGenerator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse
@@ -19,7 +19,12 @@ from pydantic import BaseModel, Field
 import os
 
 from workflow import EnterpriseDataTeam
-from config import CORS_ORIGINS, MESSAGE_WINDOW, MAX_ITERATIONS_DEFAULT
+from config import (
+    CORS_ORIGINS,
+    CORS_ALLOW_CREDENTIALS,
+    MESSAGE_WINDOW,
+    MAX_ITERATIONS_DEFAULT,
+)
 from utils.query_validator import is_query_absurd, is_query_too_ambiguous
 
 logger = logging.getLogger(__name__)
@@ -31,11 +36,14 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Configure CORS
+# Configure CORS.
+# NOTE: A wildcard origin ("*") cannot be combined with credentials - browsers
+# reject it and it is a security risk. CORS_ALLOW_CREDENTIALS is derived from
+# the configured origins so we never ship that unsafe combination.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
+    allow_credentials=CORS_ALLOW_CREDENTIALS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -88,7 +96,7 @@ async def health_check():
     """
     return HealthResponse(
         status="healthy",
-        timestamp=datetime.utcnow().isoformat(),
+        timestamp=datetime.now(timezone.utc).isoformat(),
         version="1.0.0"
     )
 
@@ -141,7 +149,7 @@ async def run_workflow(request: QueryRequest):
         # Create async generator for streaming
         # This wraps the synchronous workflow stream into an async generator
         # that can be consumed by FastAPI's StreamingResponse
-        async def event_generator() -> Generator[str, None, None]:
+        async def event_generator() -> AsyncGenerator[str, None]:
             """
             Async generator that wraps the synchronous workflow stream.
             
@@ -167,7 +175,7 @@ async def run_workflow(request: QueryRequest):
                         logger.exception("Event serialization failed")
                         error_event = {
                             "type": "error",
-                            "time": datetime.utcnow().isoformat(),
+                            "time": datetime.now(timezone.utc).isoformat(),
                             "error": f"Event serialization failed: {str(e)}"
                         }
                         yield json.dumps(error_event) + "\n"
@@ -179,7 +187,7 @@ async def run_workflow(request: QueryRequest):
                 logger.exception("Streaming generator failed")
                 error_event = {
                     "type": "error",
-                    "time": datetime.utcnow().isoformat(),
+                    "time": datetime.now(timezone.utc).isoformat(),
                     "error": f"Server streaming error: {str(e)}"
                 }
                 yield json.dumps(error_event) + "\n"
@@ -194,7 +202,11 @@ async def run_workflow(request: QueryRequest):
                 "Connection": "keep-alive",
             }
         )
-        
+    
+    except HTTPException:
+        # Deliberate HTTP errors (e.g. 400 for absurd queries) must propagate
+        # unchanged - otherwise the broad handler below would mask them as 500s.
+        raise
     except Exception as e:
         logger.exception("Workflow execution failed")
         raise HTTPException(

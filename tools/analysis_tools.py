@@ -12,7 +12,7 @@ import os
 from typing import Any, Optional
 from pathlib import Path
 from langchain_core.tools import tool
-from tools.security import is_code_safe
+from tools.security import check_code_safety
 
 # Try to import pandas (optional dependency for Excel support)
 try:
@@ -83,9 +83,10 @@ def execute_python_analysis(code: str, user_query: str = "") -> str:
         "ANALYSIS: Summary statistics computed successfully. | DATA: {...}"
     """
     # Security check before execution
-    if not is_code_safe(code):
-        logger.error("Security violation detected in analysis code")
-        return "ERROR: Security violation detected. Execution blocked."
+    is_safe, reason = check_code_safety(code)
+    if not is_safe:
+        logger.error(f"Security violation detected in analysis code: {reason}")
+        return f"ERROR: Security violation detected ({reason}). Execution blocked."
     
     try:
         # Try to load Excel data first (if available)

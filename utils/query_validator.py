@@ -81,7 +81,7 @@ def is_query_absurd(query: str) -> tuple[bool, Optional[str]]:
     # Check for queries that are clearly not data analysis questions
     # (e.g., "tell me a story", "sing a song", etc.)
     absurd_patterns = [
-        r"tell me (a|the) (story|joke|joke|tale)",
+        r"tell me (a|the) (story|joke|tale)",
         r"sing (me|a|the)",
         r"what (color|animal|food) (do|does|is)",
         r"draw|paint|sketch",

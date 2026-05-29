@@ -7,7 +7,7 @@ supervisor-worker pattern using LangGraph.
 
 import logging
 from typing import Generator, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import BaseMessage, AIMessage
 from langgraph.graph import StateGraph, END
@@ -355,7 +355,7 @@ class EnterpriseDataTeam:
         # Yield start event
         yield {
             "type": "start",
-            "time": datetime.utcnow().isoformat(),
+            "time": datetime.now(timezone.utc).isoformat(),
             "data": f"Workflow started: {query}",
         }
         
@@ -378,7 +378,7 @@ class EnterpriseDataTeam:
                     if node_name == "supervisor":
                         yield {
                             "type": "decision",
-                            "time": datetime.utcnow().isoformat(),
+                            "time": datetime.now(timezone.utc).isoformat(),
                             "agent": "Supervisor",
                             "decision": state.get("next_agent"),
                             "reasoning": state.get("reasoning"),
@@ -394,7 +394,7 @@ class EnterpriseDataTeam:
                         )
                         yield {
                             "type": "action",
-                            "time": datetime.utcnow().isoformat(),
+                            "time": datetime.now(timezone.utc).isoformat(),
                             "agent": node_name,
                             "output": last_msg,
                             "iteration_count": state["iteration_count"],
@@ -404,7 +404,7 @@ class EnterpriseDataTeam:
             # Yield completion event
             yield {
                 "type": "finish",
-                "time": datetime.utcnow().isoformat(),
+                "time": datetime.now(timezone.utc).isoformat(),
                 "data": "Workflow completed successfully",
                 "final_iteration_count": state["iteration_count"],
             }
@@ -413,7 +413,7 @@ class EnterpriseDataTeam:
             logger.exception("Unexpected error during workflow streaming")
             yield {
                 "type": "error",
-                "time": datetime.utcnow().isoformat(),
+                "time": datetime.now(timezone.utc).isoformat(),
                 "error": f"Workflow runtime error: {str(e)}",
             }
 

@@ -29,22 +29,22 @@ def test_health():
 
 
 def test_root():
-    """Test the root endpoint."""
+    """Test the root endpoint (serves the HTML web interface)."""
     print("\n" + "=" * 80)
     print("Testing Root Endpoint")
     print("=" * 80)
     try:
         response = requests.get("http://localhost:8000/", timeout=5)
         response.raise_for_status()
-        data = response.json()
-        print(f"OK API Name: {data.get('name')}")
-        print(f"OK Version: {data.get('version')}")
-        print(f"OK Endpoints available:")
-        for endpoint, path in data.get('endpoints', {}).items():
-            print(f"   - {endpoint}: {path}")
-        return True
+        content_type = response.headers.get("content-type", "")
+        # The root endpoint serves the web UI as HTML, not JSON.
+        is_html = "text/html" in content_type or "<html" in response.text.lower()
+        print(f"OK Content-Type: {content_type}")
+        print(f"OK Served HTML interface: {is_html}")
+        print(f"OK Response size: {len(response.text)} bytes")
+        return is_html
     except requests.exceptions.RequestException as e:
-        print(f"❌ Root endpoint failed: {e}")
+        print(f"ERROR: Root endpoint failed: {e}")
         return False
 
 

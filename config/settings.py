@@ -53,14 +53,119 @@ API_HOST: Final[str] = os.getenv("API_HOST", "127.0.0.1")
 # API server port
 API_PORT: Final[int] = int(os.getenv("API_PORT", "8000"))
 
-# CORS allowed origins (use "*" for development, restrict in production)
-CORS_ORIGINS: Final[list[str]] = ["*"]
+# CORS allowed origins.
+# Configurable via the CORS_ORIGINS env var (comma-separated). Defaults to the
+# local dev origins the bundled web UI is served from. Avoid "*" in production:
+# a wildcard origin cannot be safely combined with credentials.
+_cors_env = os.getenv("CORS_ORIGINS", "").strip()
+if _cors_env:
+    CORS_ORIGINS: Final[list[str]] = [
+        origin.strip() for origin in _cors_env.split(",") if origin.strip()
+    ]
+else:
+    CORS_ORIGINS: Final[list[str]] = [
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
+
+# Only send Access-Control-Allow-Credentials when origins are explicitly listed.
+# Browsers reject credentials together with a wildcard origin, and doing so
+# would also be a security risk, so this is disabled whenever "*" is present.
+CORS_ALLOW_CREDENTIALS: Final[bool] = "*" not in CORS_ORIGINS
 
 # ============================================================================
 # SECURITY CONFIGURATION
 # ============================================================================
+#
+# The sandbox uses an *allowlist* (whitelist) strategy rather than a denylist
+# (blacklist). A denylist is inherently fragile: every new dangerous module or
+# trick (e.g. ``importlib``, ``ctypes``, ``pickle``) has to be remembered and
+# added, and anything forgotten is implicitly allowed. With an allowlist, only
+# the modules and behaviours we have explicitly vetted are permitted, so an
+# unknown construct fails closed (is rejected) instead of slipping through.
 
-# Forbidden module names that cannot be imported in user code
+# Modules that analysis code is allowed to import. Anything not listed here is
+# rejected. Keep this scoped to libraries actually needed for data analysis.
+ALLOWED_MODULES: Final[frozenset[str]] = frozenset({
+    "pandas",
+    "numpy",
+    "math",
+    "statistics",
+    "decimal",
+    "fractions",
+    "random",
+    "datetime",
+    "calendar",
+    "json",
+    "re",
+    "collections",
+    "itertools",
+    "functools",
+    "operator",
+    "scipy",
+    "sklearn",
+    "matplotlib",
+    "seaborn",
+    "plotly",
+})
+
+# Only the handful of "dunder" (double-underscore) attributes that enable
+# sandbox escapes are blocked. The previous implementation rejected *any* code
+# containing the substring ``__``, which also blocked harmless constructs such
+# as ``df.__len__()`` or ``if __name__ == "__main__"``. By limiting the block
+# to known escape vectors we stop the dangerous reflection tricks (walking the
+# class hierarchy to reach ``os``/``subprocess``) without over-blocking.
+DANGEROUS_DUNDERS: Final[frozenset[str]] = frozenset({
+    "__class__",
+    "__base__",
+    "__bases__",
+    "__mro__",
+    "__subclasses__",
+    "__subclasshook__",
+    "__init_subclass__",
+    "__globals__",
+    "__builtins__",
+    "__import__",
+    "__loader__",
+    "__spec__",
+    "__code__",
+    "__closure__",
+    "__func__",
+    "__self__",
+    "__dict__",
+    "__getattribute__",
+    "__getattr__",
+    "__setattr__",
+    "__delattr__",
+    "__reduce__",
+    "__reduce_ex__",
+    "__class_getitem__",
+})
+
+# Builtin functions that allow arbitrary code execution, dynamic imports, file
+# access or attribute reflection. These are blocked regardless of imports.
+DANGEROUS_BUILTINS: Final[frozenset[str]] = frozenset({
+    "eval",
+    "exec",
+    "compile",
+    "open",
+    "input",
+    "__import__",
+    "globals",
+    "locals",
+    "vars",
+    "getattr",
+    "setattr",
+    "delattr",
+    "memoryview",
+    "breakpoint",
+    "exit",
+    "quit",
+})
+
+# Retained for backward compatibility. The allowlist above is now the primary
+# control; this denylist is no longer required for the sandbox to be safe but
+# is kept so existing imports of ``FORBIDDEN_MODULES`` keep working.
 FORBIDDEN_MODULES: Final[set[str]] = {
     "os",
     "sys",
