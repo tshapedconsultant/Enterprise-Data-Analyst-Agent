@@ -218,6 +218,32 @@ def validate_api_keys() -> tuple[bool, list[str]]:
 
 
 # ============================================================================
+# OBSERVABILITY (LANGSMITH)
+# ============================================================================
+#
+# LangSmith tracing is auto-instrumented by LangChain/LangGraph: when the
+# LANGCHAIN_TRACING_V2 environment variable is "true", every chain, agent, and
+# tool call in a run is captured automatically. No code changes are required to
+# turn it on - it is purely additive and driven by environment variables, so it
+# is safe to leave disabled (the default) in environments without a key.
+#
+# ``load_dotenv()`` runs at the top of this module, so the LANGCHAIN_* variables
+# are present in ``os.environ`` before any LangGraph workflow executes.
+
+# Semantic version of the agent system, surfaced as audit metadata on traces.
+AGENT_VERSION: Final[str] = os.getenv("AGENT_VERSION", "1.0.0")
+
+# LangSmith project that traces are grouped under in the dashboard.
+LANGCHAIN_PROJECT: Final[str] = os.getenv(
+    "LANGCHAIN_PROJECT", "enterprise-data-analyst-agent"
+)
+
+# True when LangSmith tracing is enabled via environment configuration.
+LANGSMITH_TRACING_ENABLED: Final[bool] = os.getenv(
+    "LANGCHAIN_TRACING_V2", ""
+).strip().lower() in {"true", "1", "yes"}
+
+# ============================================================================
 # LOGGING CONFIGURATION
 # ============================================================================
 
