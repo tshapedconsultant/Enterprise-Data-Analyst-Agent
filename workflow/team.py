@@ -10,10 +10,12 @@ from typing import Generator, Optional
 from datetime import datetime, timezone
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import BaseMessage, AIMessage
+from langchain_core.runnables import RunnableLambda
 from langgraph.graph import StateGraph, END
 
 from core.state import AgentState, create_initial_state, merge_partial_state
 from agents import DataAnalystAgent, BusinessStrategistAgent, SupervisorAgent
+from utils.observability import build_run_config, tracing_enabled
 from config import (
     MAX_ITERATIONS_DEFAULT,
     MESSAGE_WINDOW,
@@ -88,10 +90,29 @@ class EnterpriseDataTeam:
         """
         graph = StateGraph(AgentState)
         
-        # Add nodes
-        graph.add_node("supervisor", self._supervisor_node)
-        graph.add_node("Data_Analyst", self._analyst_node)
-        graph.add_node("Business_Strategist", self._strategist_node)
+        # Add nodes. Each node is wrapped in a RunnableLambda carrying its own
+        # LangSmith run_name and tag so individual agent steps are filterable in
+        # the dashboard (e.g. filter by "data_analyst"). This is additive
+        # instrumentation only - the wrapped functions are unchanged and behave
+        # identically whether or not tracing is enabled.
+        graph.add_node(
+            "supervisor",
+            RunnableLambda(self._supervisor_node).with_config(
+                run_name="supervisor", tags=["supervisor"]
+            ),
+        )
+        graph.add_node(
+            "Data_Analyst",
+            RunnableLambda(self._analyst_node).with_config(
+                run_name="data_analyst", tags=["data_analyst"]
+            ),
+        )
+        graph.add_node(
+            "Business_Strategist",
+            RunnableLambda(self._strategist_node).with_config(
+                run_name="business_strategist", tags=["business_strategist"]
+            ),
+        )
         
         # Set entry point
         graph.set_entry_point("supervisor")
@@ -331,7 +352,9 @@ class EnterpriseDataTeam:
             "last_error": None,
         }
     
-    def run_stream(self, query: str) -> Generator[dict, None, None]:
+    def run_stream(
+        self, query: str, session_id: Optional[str] = None
+    ) -> Generator[dict, None, None]:
         """
         Execute the workflow and stream events as they occur.
         
@@ -345,12 +368,24 @@ class EnterpriseDataTeam:
         
         Args:
             query: Initial user query to process
+            session_id: Optional session identifier propagated into LangSmith
+                metadata for run correlation (a UUID is generated if omitted)
             
         Yields:
             Dictionary events with type, timestamp, and relevant data
         """
         # Initialize state
         state = create_initial_state(query)
+        
+        # Build the LangSmith run configuration (run name, filterable tags, and
+        # governance metadata). It is always passed to the graph; when tracing
+        # is disabled LangChain simply ignores it, so this is side-effect free.
+        run_config = build_run_config(query, session_id=session_id)
+        if tracing_enabled():
+            logger.info(
+                "LangSmith tracing enabled - run_name=%s",
+                run_config.get("run_name"),
+            )
         
         # Yield start event
         yield {
@@ -361,7 +396,7 @@ class EnterpriseDataTeam:
         
         try:
             # Stream workflow execution
-            for step in self.workflow.stream(state):
+            for step in self.workflow.stream(state, config=run_config):
                 # Step is a dict: {node_name: partial_state}
                 for node_name, partial in step.items():
                     # Merge partial state update
