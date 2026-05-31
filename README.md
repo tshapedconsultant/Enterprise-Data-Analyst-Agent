@@ -23,6 +23,7 @@ A production-minded **multi-agent system** where three specialized AI agents —
 - [How it works](#-how-it-works)
 - [Demo](#️-demo)
 - [Architecture](#-architecture)
+- [Production observability](#-production-observability)
 - [Quick start](#-quick-start)
 - [Usage](#-usage)
 - [API reference](#-api-reference)
@@ -139,6 +140,33 @@ flowchart TD
 | Data | pandas + openpyxl (mock Excel workbook with 5 sheets) |
 | Validation | Pydantic v2 |
 | Tests | pytest (112 tests) |
+
+---
+
+## 🔭 Production observability
+
+Production observability is integrated via **[LangSmith](https://smith.langchain.com/)** for traceable agent execution, debugging support, and runtime monitoring. Every agent decision — each supervisor routing call, tool invocation, and worker response — is logged with full chain context, enabling **auditability of multi-agent workflows** in compliance-sensitive environments. Tracing supports forensic analysis of agent behavior, which is essential for AI governance frameworks that require documented decision processes. Each run is tagged per agent (`supervisor`, `data_analyst`, `business_strategist`) for filterability and carries structured governance metadata — a truncated `user_query`, a `session_id`, the `agent_version`, and a `timestamp` — so runs are auditable and correlatable after the fact.
+
+The integration is **additive and zero-touch**: LangChain/LangGraph auto-instrument every chain when tracing is enabled, so no agent logic changes to turn it on or off.
+
+**Enable it** by setting the LangSmith environment variables (see [Configuration](#-configuration)) in your `.env`:
+
+```bash
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_API_KEY=your-langsmith-api-key      # from https://smith.langchain.com
+LANGCHAIN_PROJECT=enterprise-data-analyst-agent
+LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
+```
+
+With those set, run any query and traces appear in your LangSmith project automatically. Leaving `LANGCHAIN_TRACING_V2` unset disables tracing entirely with no other changes.
+
+| Recent runs (filterable by agent tag) | Single run — full chain trace |
+| --- | --- |
+| ![LangSmith runs overview](docs/screenshots/observability/01-runs-overview.png) | ![LangSmith run detail trace](docs/screenshots/observability/02-run-detail-trace.png) |
+| **Latency & token usage** | **Governance metadata** |
+| ![LangSmith latency and tokens](docs/screenshots/observability/03-latency-tokens.png) | ![LangSmith governance metadata](docs/screenshots/observability/04-governance-metadata.png) |
+
+> This is professional **baseline** observability. Evaluation datasets and feedback loops are supported by LangSmith and documented as future enhancements rather than implemented here.
 
 ---
 
@@ -262,6 +290,11 @@ All settings live in [`config/settings.py`](config/settings.py) and can be overr
 | `OPENAI_API_KEY` | ✅ | — | OpenAI API key for all agents |
 | `ANTHROPIC_API_KEY` | ❌ | — | Optional, for Claude models |
 | `GOOGLE_API_KEY` | ❌ | — | Optional, for Gemini models |
+| `LANGCHAIN_TRACING_V2` | ❌ | — | Set to `true` to enable [LangSmith observability](#-production-observability) |
+| `LANGCHAIN_API_KEY` | ❌ | — | LangSmith API key (required when tracing is enabled) |
+| `LANGCHAIN_PROJECT` | ❌ | `enterprise-data-analyst-agent` | LangSmith project traces are grouped under |
+| `LANGCHAIN_ENDPOINT` | ❌ | `https://api.smith.langchain.com` | LangSmith API endpoint |
+| `AGENT_VERSION` | ❌ | `1.0.0` | Version stamped into trace governance metadata |
 | `API_HOST` | ❌ | `127.0.0.1` | Server host (`0.0.0.0` exposes all interfaces) |
 | `API_PORT` | ❌ | `8000` | Server port |
 | `CORS_ORIGINS` | ❌ | `localhost:8000`, `127.0.0.1:8000` | Comma-separated allowed origins |
@@ -396,6 +429,7 @@ Enterprise-Data-Analyst-Agent/
 │   └── security.py             # AST allowlist sandbox (check_code_safety)
 ├── utils/
 │   ├── logging_config.py       # Structured logging
+│   ├── observability.py        # LangSmith run config: tags + governance metadata
 │   └── query_validator.py      # Absurd / ambiguous query detection
 ├── workflow/
 │   └── team.py                 # EnterpriseDataTeam — the LangGraph workflow
@@ -405,6 +439,7 @@ Enterprise-Data-Analyst-Agent/
 ├── static/                     # Web UI (index.html, app.js, style.css)
 ├── tests/                      # 112 tests
 ├── docs/                       # Screenshots used in this README
+│   └── screenshots/observability/  # LangSmith dashboard captures
 ├── main.py                     # Entry point (validates keys, runs uvicorn)
 ├── requirements.txt
 └── README.md
