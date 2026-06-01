@@ -1,5 +1,5 @@
 """
-Example usage of the Enterprise Data Analyst Agent API.
+Example usage of the Multi-Agent Data Analysis with LangGraph Governance API.
 
 This script demonstrates how to interact with the API programmatically.
 """
@@ -102,7 +102,9 @@ def check_health(base_url: str = "http://localhost:8000"):
 if __name__ == "__main__":
     import argparse
     
-    parser = argparse.ArgumentParser(description="Example usage of the Data Analyst Agent API")
+    parser = argparse.ArgumentParser(
+        description="Example usage of Multi-Agent Data Analysis with LangGraph Governance API"
+    )
     parser.add_argument(
         "query",
         nargs="?",

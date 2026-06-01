@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from config import AGENT_VERSION
+from utils.security_guard import sanitize_for_trace
 
 # Maximum number of characters of the user query persisted as metadata. The
 # query is truncated for privacy/minimisation so traces never store an
@@ -29,6 +30,16 @@ QUERY_METADATA_MAX_CHARS = 200
 # graph nodes so individual agent steps remain filterable.
 WORKFLOW_TAGS = ["enterprise-data-analyst", "multi-agent-workflow"]
 AGENT_TAGS = ["supervisor", "data_analyst", "business_strategist"]
+
+SQL_PIPELINE_TAGS = [
+    "enterprise-data-analyst",
+    "sql-pipeline",
+    "planner",
+    "sql_generator",
+    "sql_validator",
+    "query_executor",
+    "synthesizer",
+]
 
 
 def tracing_enabled() -> bool:
@@ -65,9 +76,41 @@ def build_run_config(query: str, session_id: Optional[str] = None) -> dict:
         "run_name": f"data-analysis-{now.strftime('%Y%m%dT%H%M%SZ')}-{session_id[:8]}",
         "tags": [*WORKFLOW_TAGS, *AGENT_TAGS],
         "metadata": {
-            "user_query": query[:QUERY_METADATA_MAX_CHARS],
+            "user_query": sanitize_for_trace(query, max_chars=QUERY_METADATA_MAX_CHARS),
             "session_id": session_id,
             "agent_version": AGENT_VERSION,
             "timestamp": now.isoformat(),
         },
+    }
+
+
+def build_sql_run_config(
+    question: str,
+    session_id: Optional[str] = None,
+    *,
+    sql_fingerprint: Optional[str] = None,
+) -> dict:
+    """
+    LangSmith run config for the SQL analytics pipeline (governance-aligned).
+
+    Stores a sanitized question and an optional SQL fingerprint — never the
+    full generated SQL — in trace metadata.
+    """
+    session_id = session_id or str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    metadata = {
+        "user_query": sanitize_for_trace(question, max_chars=QUERY_METADATA_MAX_CHARS),
+        "session_id": session_id,
+        "agent_version": AGENT_VERSION,
+        "timestamp": now.isoformat(),
+        "pipeline": "sql_analytics",
+    }
+    if sql_fingerprint:
+        metadata["sql_fingerprint"] = sql_fingerprint
+
+    return {
+        "run_name": f"sql-analytics-{now.strftime('%Y%m%dT%H%M%SZ')}-{session_id[:8]}",
+        "tags": SQL_PIPELINE_TAGS,
+        "metadata": metadata,
+        "recursion_limit": 25,
     }

@@ -1,5 +1,5 @@
 """
-Workflow package for the Enterprise Data Analyst Agent.
+Workflow package for Multi-Agent Data Analysis with LangGraph Governance.
 
 This package contains the main workflow orchestration logic.
 """

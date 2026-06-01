@@ -1,5 +1,5 @@
 """
-Configuration module for the Enterprise Data Analyst Agent.
+Configuration module for Multi-Agent Data Analysis with LangGraph Governance.
 
 This module contains all configuration constants, settings, and environment
 variables used throughout the application.

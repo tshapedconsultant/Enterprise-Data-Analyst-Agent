@@ -1,5 +1,5 @@
 """
-Configuration package for the Enterprise Data Analyst Agent.
+Configuration package for Multi-Agent Data Analysis with LangGraph Governance.
 """
 
 from config.settings import (

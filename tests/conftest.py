@@ -14,12 +14,16 @@ import pytest
 from unittest.mock import Mock, MagicMock
 from typing import Generator
 
-# Try to import LangChain modules (may not be available in test environment)
+# Try to import LangChain modules (may not be available in test environment).
+# A broad except is intentional: in some environments importing langchain_openai
+# transitively pulls in heavy optional deps (e.g. transformers/torch) that can
+# fail with OSError/RuntimeError rather than ImportError. Any such failure must
+# fall back to lightweight stubs so the dependency-free test suites still run.
 try:
     from langchain_core.messages import HumanMessage, AIMessage
     from langchain_openai import ChatOpenAI
     LANGCHAIN_AVAILABLE = True
-except ImportError:
+except Exception:
     LANGCHAIN_AVAILABLE = False
     # Create mock classes if LangChain is not available
     class HumanMessage:
@@ -38,7 +42,7 @@ try:
     from core.state import AgentState, create_initial_state
     from tools.security import is_code_safe
     from tools.analysis_tools import execute_python_analysis, generate_chart_config
-except ImportError as e:
+except Exception as e:
     # Handle import errors gracefully for test discovery
     pytest.skip(f"Project modules not available: {e}", allow_module_level=True)
 

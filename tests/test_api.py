@@ -72,7 +72,7 @@ class TestRootEndpoint:
         # Root endpoint now serves the web interface (HTML)
         assert response.status_code == 200
         assert "text/html" in response.headers.get("content-type", "")
-        assert b"Enterprise Data Analyst Agent" in response.content
+        assert b"Multi-Agent Data Analysis" in response.content
 
 
 class TestRunEndpoint:

@@ -1,5 +1,5 @@
 """
-Agents package for the Enterprise Data Analyst Agent.
+Agents package for Multi-Agent Data Analysis with LangGraph Governance.
 
 This package contains all agent implementations including workers and supervisor.
 """

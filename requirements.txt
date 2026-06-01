@@ -35,3 +35,18 @@ typing-extensions>=4.8.0
 pandas>=2.0.0
 openpyxl>=3.1.0
 
+# SQL analytics pipeline - AST-based parsing/validation for the SQL safety layer
+sqlglot>=20.0.0
+
+# Optional: distributed cache backend. The system falls back to an in-memory
+# cache when redis is not installed or REDIS_URL is unset/unreachable.
+redis>=5.0.0
+
+# SQL analytics pipeline: AST-based SQL parsing/validation (read-only safety)
+sqlglot>=23.0.0
+
+# Optional: shared question->SQL / schema cache for horizontally scaled
+# deployments. The pipeline falls back to an in-process cache if Redis is
+# unavailable, so this dependency is not strictly required.
+redis>=5.0.0
+

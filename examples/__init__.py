@@ -1,4 +1,4 @@
 """
-Examples package for the Enterprise Data Analyst Agent.
+Examples package for Multi-Agent Data Analysis with LangGraph Governance.
 """
 

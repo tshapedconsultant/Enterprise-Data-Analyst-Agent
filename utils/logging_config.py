@@ -1,5 +1,5 @@
 """
-Logging configuration for the Enterprise Data Analyst Agent.
+Logging configuration for Multi-Agent Data Analysis with LangGraph Governance.
 
 This module sets up structured logging for the entire application.
 """

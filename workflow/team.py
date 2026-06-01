@@ -14,6 +14,7 @@ from langchain_core.runnables import RunnableLambda
 from langgraph.graph import StateGraph, END
 
 from core.state import AgentState, create_initial_state, merge_partial_state
+from core.state_signals import refresh_control_signals
 from agents import DataAnalystAgent, BusinessStrategistAgent, SupervisorAgent
 from utils.observability import build_run_config, tracing_enabled
 from config import (
@@ -68,7 +69,10 @@ class EnterpriseDataTeam:
         
         # Initialize agents with shared LLM instance
         # This allows all agents to use the same model configuration
-        self.supervisor = SupervisorAgent(llm=self.llm)
+        self.supervisor = SupervisorAgent(
+            llm=self.llm,
+            max_iterations=max_iterations,
+        )
         self.analyst_agent = DataAnalystAgent(llm=self.llm)
         self.strategist_agent = BusinessStrategistAgent(llm=self.llm)
         
@@ -176,12 +180,19 @@ class EnterpriseDataTeam:
                         except json.JSONDecodeError:
                             pass
             
+            new_messages = state["messages"] + result_messages
+            partial = refresh_control_signals({**state, "messages": new_messages})
             return {
-                "messages": state["messages"] + result_messages,
+                "messages": new_messages,
                 "iteration_count": state["iteration_count"] + 1,
                 "next_agent": None,
                 "last_error": None,
-                "raw_data": raw_data,  # Store structured data for Business_Strategist
+                "raw_data": raw_data,
+                "last_agent": "Data_Analyst",
+                **{k: partial[k] for k in (
+                    "has_analysis", "has_strategy", "needs_analysis",
+                    "needs_strategy", "confidence_score", "error_count",
+                ) if k in partial},
             }
             
         except Exception as e:
@@ -192,7 +203,9 @@ class EnterpriseDataTeam:
                 "iteration_count": state["iteration_count"] + 1,
                 "next_agent": None,
                 "last_error": str(e),
-                "raw_data": state.get("raw_data"),  # Preserve existing raw_data
+                "raw_data": state.get("raw_data"),
+                "last_agent": "Data_Analyst",
+                "error_count": state.get("error_count", 0) + 1,
             }
     
     def _strategist_node(self, state: AgentState) -> dict:
@@ -213,13 +226,20 @@ class EnterpriseDataTeam:
             if not isinstance(result_messages, list):
                 result_messages = [result_messages] if isinstance(result_messages, BaseMessage) else [AIMessage(content=str(result_messages))]
             
+            new_messages = state["messages"] + result_messages
+            partial = refresh_control_signals({**state, "messages": new_messages})
             return {
-                "messages": state["messages"] + result_messages,
+                "messages": new_messages,
                 "iteration_count": state["iteration_count"] + 1,
                 "next_agent": None,
                 "last_error": None,
+                "last_agent": "Business_Strategist",
+                **{k: partial[k] for k in (
+                    "has_analysis", "has_strategy", "needs_analysis",
+                    "needs_strategy", "confidence_score",
+                ) if k in partial},
             }
-            
+
         except Exception as e:
             logger.exception("Business_Strategist node failed")
             error_msg = AIMessage(content=f"ERROR: Business_Strategist failed: {str(e)}")
@@ -228,6 +248,8 @@ class EnterpriseDataTeam:
                 "iteration_count": state["iteration_count"] + 1,
                 "next_agent": None,
                 "last_error": str(e),
+                "last_agent": "Business_Strategist",
+                "error_count": state.get("error_count", 0) + 1,
             }
     
     def _supervisor_node(self, state: AgentState) -> dict:
@@ -248,69 +270,7 @@ class EnterpriseDataTeam:
         Returns:
             Partial state update with routing decision
         """
-        # Enforce hard iteration limit
-        if state["iteration_count"] >= self.max_iterations:
-            logger.warning(f"Max iterations ({self.max_iterations}) reached")
-            return {
-                "next_agent": "FINISH",
-                "reasoning": "Maximum iterations reached. Terminating workflow.",
-                "last_error": "Max iterations reached",
-            }
-        
-        # Check for completion conditions by examining recent messages
-        recent_messages = state["messages"][-5:] if len(state["messages"]) > 5 else state["messages"]
-        message_contents = " ".join([msg.content for msg in recent_messages if hasattr(msg, 'content')])
-        
-        # Check if both analysis and strategy are complete
-        has_analysis = "ANALYSIS:" in message_contents
-        has_strategy = "STRATEGY:" in message_contents
-        
-        if has_analysis and has_strategy:
-            logger.info("Both analysis and strategy complete. Terminating workflow.")
-            return {
-                "next_agent": "FINISH",
-                "reasoning": "Analysis and strategy tasks completed successfully.",
-                "last_error": None,
-            }
-        
-        # Detect repetitive routing - check if same agent was called AND didn't produce useful output
-        # Only terminate if agent was called multiple times AND didn't complete its task
-        supervisor_messages = [msg.content for msg in recent_messages 
-                              if hasattr(msg, 'content') and "[Supervisor]" in msg.content]
-        if len(supervisor_messages) >= 2:
-            # Extract agent names from supervisor messages
-            last_routings = []
-            for msg in supervisor_messages[-3:]:  # Check last 3 supervisor decisions
-                if "Routing to" in msg:
-                    agent_name = msg.split("Routing to")[1].split(".")[0].strip()
-                    last_routings.append(agent_name)
-            
-            # If same agent routed 2+ times in a row, check if it actually completed its task
-            if len(last_routings) >= 2 and len(set(last_routings[-2:])) == 1:
-                repeated_agent = last_routings[-1]
-                if repeated_agent != "FINISH":
-                    # Check if the agent actually produced useful output
-                    agent_completed = False
-                    if repeated_agent == "Data_Analyst":
-                        # Check if we have ANALYSIS: in messages
-                        agent_completed = "ANALYSIS:" in message_contents
-                    elif repeated_agent == "Business_Strategist":
-                        # Check if we have STRATEGY: in messages
-                        agent_completed = "STRATEGY:" in message_contents
-                    
-                    # Only terminate if agent was called multiple times AND didn't complete
-                    if not agent_completed:
-                        logger.warning(f"Detected repetitive routing to {repeated_agent} without completion. Terminating to prevent loop.")
-                        return {
-                            "next_agent": "FINISH",
-                            "reasoning": f"Prevented infinite loop: {repeated_agent} was called multiple times without completing its task.",
-                            "last_error": None,
-                        }
-                    else:
-                        # Agent completed, allow supervisor to decide next step
-                        logger.info(f"{repeated_agent} completed its task, allowing supervisor to decide next step.")
-        
-        # Get routing decision from supervisor
+        signals = refresh_control_signals(state)
         try:
             next_agent, reasoning = self.supervisor.decide(state)
         except Exception as e:
@@ -319,37 +279,29 @@ class EnterpriseDataTeam:
                 "next_agent": "FINISH",
                 "reasoning": f"Supervisor error: {str(e)}",
                 "last_error": f"Supervisor failure: {str(e)}",
+                **signals,
             }
-        
-        # Validate routing decision
+
         if next_agent not in VALID_AGENTS:
             logger.warning(f"Invalid agent from supervisor: {next_agent}")
             return {
                 "next_agent": "FINISH",
                 "reasoning": f"Invalid routing '{next_agent}'. Forcing termination.",
                 "last_error": f"Invalid routing: {next_agent}",
+                **signals,
             }
-        
-        # Additional safety: if supervisor wants to route to same agent again
-        # and we already have that agent's output, force finish
-        if next_agent == "Business_Strategist" and has_strategy:
-            logger.info("Strategy already exists. Preventing duplicate strategy generation.")
-            return {
-                "next_agent": "FINISH",
-                "reasoning": "Strategy already completed. Task is finished.",
-                "last_error": None,
-            }
-        
-        # Create supervisor message for transparency
+
         supervisor_msg = AIMessage(
             content=f"[Supervisor] Routing to {next_agent}. Reasoning: {reasoning}"
         )
-        
+
         return {
             "next_agent": next_agent,
             "reasoning": reasoning,
             "messages": state["messages"] + [supervisor_msg],
             "last_error": None,
+            "last_agent": "Supervisor",
+            **signals,
         }
     
     def run_stream(

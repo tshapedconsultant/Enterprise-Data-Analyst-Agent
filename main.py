@@ -1,5 +1,5 @@
 """
-Main entry point for the Enterprise Data Analyst Agent.
+Main entry point for Multi-Agent Data Analysis with LangGraph Governance.
 
 This module starts the FastAPI server and initializes the application.
 Run this file to start the API server.
@@ -51,7 +51,7 @@ def main():
         sys.exit(1)
     
     logger.info("=" * 80)
-    logger.info("Starting Enterprise Data Analyst Agent API server")
+    logger.info("Starting Multi-Agent Data Analysis with LangGraph Governance API server")
     logger.info("=" * 80)
     logger.info(f"Server will be available at http://{API_HOST}:{API_PORT}")
     logger.info(f"API documentation available at http://{API_HOST}:{API_PORT}/docs")

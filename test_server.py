@@ -108,7 +108,7 @@ def test_analysis():
 def main():
     """Run all tests."""
     print("\n" + "=" * 80)
-    print("Enterprise Data Analyst Agent - Server Test")
+    print("Multi-Agent Data Analysis with LangGraph Governance - Server Test")
     print("=" * 80)
     print("\nMake sure the server is running on http://localhost:8000")
     print("If not, start it with: python main.py\n")

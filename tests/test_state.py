@@ -35,6 +35,9 @@ class TestCreateInitialState:
         assert "iteration_count" in state
         assert "last_error" in state
         assert "reasoning" in state
+        assert "has_analysis" in state
+        assert "confidence_score" in state
+        assert state["needs_analysis"] is True
     
     def test_initial_state_defaults(self):
         """Test that initial state has correct default values."""

@@ -1,5 +1,5 @@
 """
-FastAPI routes for the Enterprise Data Analyst Agent API.
+FastAPI routes for the Multi-Agent Data Analysis with LangGraph Governance API.
 
 This module defines the REST API endpoints for interacting with the
 multi-agent data analysis system.
@@ -20,19 +20,21 @@ import os
 
 from workflow import EnterpriseDataTeam
 from config import (
+    AGENT_VERSION,
     CORS_ORIGINS,
     CORS_ALLOW_CREDENTIALS,
     MESSAGE_WINDOW,
     MAX_ITERATIONS_DEFAULT,
 )
 from utils.query_validator import is_query_absurd, is_query_too_ambiguous
+from utils.security_guard import is_prompt_injection_attempt
 
 logger = logging.getLogger(__name__)
 
 # Initialize FastAPI app
 app = FastAPI(
-    title="Enterprise Data Analyst Agent",
-    description="Multi-agent data analysis system with supervisor-worker pattern",
+    title="Multi-Agent Data Analysis with LangGraph Governance",
+    description="LangGraph multi-agent data analysis with SQL safety, observability, and governance metadata",
     version="1.0.0",
 )
 
@@ -75,11 +77,43 @@ class QueryRequest(BaseModel):
     )
 
 
+class SQLAnalyzeRequest(BaseModel):
+    """Request model for the SQL analytics pipeline."""
+    question: str = Field(
+        ...,
+        description="Natural-language analytics question to answer with SQL",
+        min_length=1,
+        max_length=5000,
+    )
+    session_id: str = Field(
+        default="",
+        description="Optional session identifier surfaced in LangSmith traces",
+        max_length=128,
+    )
+
+
 class HealthResponse(BaseModel):
     """Health check response model."""
     status: str
     timestamp: str
     version: str
+
+
+# The SQL pipeline is expensive to construct (builds agents + demo DB), so it is
+# created once on first use and reused across requests.
+_sql_pipeline = None
+_sql_pipeline_lock = asyncio.Lock()
+
+
+async def _get_sql_pipeline():
+    global _sql_pipeline
+    if _sql_pipeline is None:
+        async with _sql_pipeline_lock:
+            if _sql_pipeline is None:
+                from sql_agent import get_pipeline
+
+                _sql_pipeline = await asyncio.to_thread(get_pipeline)
+    return _sql_pipeline
 
 
 # ============================================================================
@@ -97,7 +131,7 @@ async def health_check():
     return HealthResponse(
         status="healthy",
         timestamp=datetime.now(timezone.utc).isoformat(),
-        version="1.0.0"
+        version=AGENT_VERSION,
     )
 
 
@@ -133,6 +167,10 @@ async def run_workflow(request: QueryRequest):
                 status_code=400,
                 detail=f"Query rejected: {absurd_reason}. Please provide a valid data analysis question."
             )
+        blocked, block_reason = is_prompt_injection_attempt(request.query)
+        if blocked:
+            logger.warning("Rejected prompt-injection pattern in /run query")
+            raise HTTPException(status_code=400, detail=f"Query rejected: {block_reason}.")
         
         # Check if query is too ambiguous (warn but allow)
         is_ambiguous, ambiguity_suggestion = is_query_too_ambiguous(request.query)
@@ -212,6 +250,61 @@ async def run_workflow(request: QueryRequest):
         raise HTTPException(
             status_code=500,
             detail=f"Failed to execute workflow: {str(e)}"
+        )
+
+
+@app.post("/analyze-sql")
+async def analyze_sql(request: SQLAnalyzeRequest):
+    """
+    Answer a natural-language question through the SQL analytics pipeline.
+
+    The question is planned, translated to SQL, safety-checked and validated
+    against the schema registry, executed read-only against the demo warehouse,
+    and the rows are synthesized into a grounded business insight. The pipeline
+    self-corrects on validation/execution failures (bounded retries).
+
+    Args:
+        request: SQLAnalyzeRequest with the question and optional session id.
+
+    Returns:
+        JSON with the final insight, the executed SQL, the result set,
+        validation details, retry count, and the per-stage audit trail.
+    """
+    try:
+        is_absurd, absurd_reason = is_query_absurd(request.question)
+        if is_absurd:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Question rejected: {absurd_reason}.",
+            )
+        blocked, block_reason = is_prompt_injection_attempt(request.question)
+        if blocked:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Question rejected: {block_reason}.",
+            )
+
+        pipeline = await _get_sql_pipeline()
+        state = await asyncio.to_thread(
+            pipeline.run, request.question, session_id=request.session_id or None
+        )
+        return {
+            "question": request.question,
+            "status": state.get("status"),
+            "insight": state.get("insight"),
+            "sql": state.get("sql"),
+            "explanation": state.get("sql_explanation"),
+            "validation": state.get("validation"),
+            "result": state.get("result"),
+            "attempts": state.get("attempts"),
+            "cache_hit": state.get("cache_hit"),
+            "history": state.get("history"),
+        }
+    except Exception as e:
+        logger.exception("SQL pipeline execution failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to execute SQL pipeline: {str(e)}",
         )
 
 

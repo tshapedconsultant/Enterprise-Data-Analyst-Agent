@@ -1,5 +1,5 @@
 """
-Tools package for the Enterprise Data Analyst Agent.
+Tools package for Multi-Agent Data Analysis with LangGraph Governance.
 
 This package contains analysis tools and security utilities.
 """

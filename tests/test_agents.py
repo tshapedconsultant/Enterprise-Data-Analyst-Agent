@@ -103,7 +103,7 @@ class TestSupervisorAgent:
         supervisor = SupervisorAgent(llm=mock_llm)
         
         assert supervisor.llm == mock_llm
-        assert supervisor.chain is not None
+        assert supervisor._assessment_chain is None
     
     @patch('agents.supervisor.ChatOpenAI')
     def test_supervisor_creates_llm_if_none(self, mock_chat_openai):
@@ -116,54 +116,21 @@ class TestSupervisorAgent:
         assert supervisor.llm is not None
     
     def test_supervisor_decide_returns_valid_agent(self, mock_llm, sample_state):
-        """Test that supervisor returns valid agent names."""
+        """Test deterministic routing returns valid agent names."""
         supervisor = SupervisorAgent(llm=mock_llm)
-        
-        # Mock the chain to return a valid decision
-        mock_decision = Mock(spec=RouteResponse)
-        mock_decision.next = "Data_Analyst"
-        mock_decision.reasoning = "Need to analyze data"
-        
-        # Replace chain with a MagicMock that has an invoke method
-        mock_chain = MagicMock()
-        mock_chain.invoke = Mock(return_value=mock_decision)
-        supervisor.chain = mock_chain
-        
         next_agent, reasoning = supervisor.decide(sample_state)
-        
         assert next_agent in VALID_AGENTS
         assert isinstance(reasoning, str)
-    
-    def test_supervisor_handles_invalid_agent(self, mock_llm, sample_state):
-        """Test that supervisor handles invalid agent names."""
-        supervisor = SupervisorAgent(llm=mock_llm)
-        
-        # Mock the chain to return an invalid decision
-        mock_decision = Mock(spec=RouteResponse)
-        mock_decision.next = "InvalidAgent"
-        mock_decision.reasoning = "Invalid reasoning"
-        
-        # Replace chain with a MagicMock that has an invoke method
-        mock_chain = MagicMock()
-        mock_chain.invoke = Mock(return_value=mock_decision)
-        supervisor.chain = mock_chain
-        
-        next_agent, reasoning = supervisor.decide(sample_state)
-        
-        assert next_agent == "FINISH"
-        assert "Invalid" in reasoning or "invalid" in reasoning.lower()
-    
-    def test_supervisor_handles_exceptions(self, mock_llm, sample_state):
+        assert next_agent == "Data_Analyst"
+
+    def test_supervisor_handles_refresh_failure(self, mock_llm, sample_state):
         """Test that supervisor handles exceptions gracefully."""
         supervisor = SupervisorAgent(llm=mock_llm)
-        
-        # Replace chain with a MagicMock that raises an exception
-        mock_chain = MagicMock()
-        mock_chain.invoke = Mock(side_effect=Exception("Test error"))
-        supervisor.chain = mock_chain
-        
-        next_agent, reasoning = supervisor.decide(sample_state)
-        
+        with patch(
+            "agents.supervisor.refresh_control_signals",
+            side_effect=Exception("Test error"),
+        ):
+            next_agent, reasoning = supervisor.decide(sample_state)
         assert next_agent == "FINISH"
         assert "error" in reasoning.lower() or "Error" in reasoning
 
