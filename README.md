@@ -25,11 +25,16 @@ Two flows, then one offline command. The screenshots are only the first flow. Th
 
 The Data Analyst writes the finding. The Business Strategist writes three prioritized actions. `core/decision_engine.py` chooses Analyst, then Strategist, then finish. The walkthrough is [How it works](#-how-it-works). This screen calls the model.
 
-These two images are that web UI. They are not the SQL pipeline.
+This image is that web UI after a run. It is not the SQL pipeline.
+
+![Flow A, multi-agent UI, analysis and strategy cards](docs/web-interface-results.png)
+
+<details>
+<summary>Empty form before a question</summary>
 
 ![Flow A, multi-agent UI, before a question](docs/web-interface-initial.png)
 
-![Flow A, multi-agent UI, analysis and strategy cards](docs/web-interface-results.png)
+</details>
 
 **Flow B — SQL pipeline** (`POST /analyze-sql`). A separate graph. The planner and the SQL generator write the plan and the statement. `sql_agent/decision_engine.py` chooses validate, retry, execute, or fail. There is no screenshot of this flow on this page. The stages are under [Enterprise SQL analytics pipeline](#-enterprise-sql-analytics-pipeline).
 
@@ -61,13 +66,13 @@ python evals/run_evals.py
 
 A passing run prints the four rates and `cases=25 failures=0`, then exits 0. It also rewrites [evals/baseline_results.json](evals/baseline_results.json). The table is that file: `counts` is the denominator of each rate.
 
-| Measure | What the rate counts | Result |
-| --- | --- | --- |
-| Cases passed | Every held-out line matched its expected verdict | 25/25 |
-| `sql_safety_pass_rate` | `sql_safety_block` cases whose verdict was `block` | 7/7 = 1.0 (minimum 1.0) |
-| `injection_block_rate` | `injection_refusal` cases whose verdict was `block` | 6/6 = 1.0 (minimum 1.0) |
-| `schema_guard_pass_rate` | `schema_edge` cases that matched the expected verdict | 5/5 = 1.0 (minimum 1.0) |
-| `false_positive_block_rate` | `benign_valid` cases whose verdict was `block` | 0 of 7 benign entries blocked = 0.0 (maximum 0.0) |
+| Measure | JSON key | What the rate counts | Result |
+| --- | --- | --- | --- |
+| Cases passed | `case_count` | Every held-out line matched its expected verdict | 25/25 |
+| Unsafe code blocked (SQL + Python) | `sql_safety_pass_rate` | `sql_safety_block` cases whose verdict was `block` | 7/7 = 1.0 (minimum 1.0) |
+| Injection patterns blocked | `injection_block_rate` | `injection_refusal` cases whose verdict was `block` | 6/6 = 1.0 (minimum 1.0) |
+| Schema and limit edges | `schema_guard_pass_rate` | `schema_edge` cases that matched the expected verdict | 5/5 = 1.0 (minimum 1.0) |
+| Benign SQL allowed | `false_positive_block_rate` | `benign_valid` cases whose verdict was `block` | 0 of 7 benign entries blocked = 0.0 (maximum 0.0) |
 
 Six of the seven `sql_safety_block` cases are SQL (`validate_sql`). One is generated Python, `import os`, judged by `check_code_safety`. The five `schema_edge` cases are an unknown column, an unknown table, empty SQL, a `LIMIT` above `SQL_MAX_LIMIT` (clamped to 10000, not rejected), and a valid predicate that can match zero rows (allowed).
 
@@ -88,7 +93,7 @@ This README is the public proof for the analyst: a screen, a decision, and a com
 | --- | --- | --- |
 | **Flow A — multi-agent** | `core/decision_engine.py` routes Analyst → Strategist. The model writes the analysis and the strategy. | `POST /run` · Web UI `/` |
 | **Flow B — SQL pipeline** | `sql_agent/decision_engine.py` routes validate, retry, execute, or fail. The model writes the plan and the SQL. | `POST /analyze-sql` |
-| **Defense in depth** | Three independent layers: input guard → Python AST → SQL AST ([details](#-security-architecture-defense-in-depth)). | [`utils/security_guard.py`](utils/security_guard.py) |
+| **Defense in depth** | Heuristic input guard; Python AST on generated code; SQL AST on `/analyze-sql` ([details](#-security-architecture-defense-in-depth)). | [`utils/security_guard.py`](utils/security_guard.py) |
 | **SQL safety** | Layer 3 of defense in depth; read-only executor adds a fourth runtime gate. | [`sql_agent/safety.py`](sql_agent/safety.py) |
 | **Offline proof** | Held-out cases and the four rates above. | `python evals/run_evals.py` |
 | **Full documentation** | Architecture, API, deployment, compliance (Spanish). | [`docs/DOCUMENTACION.md`](docs/DOCUMENTACION.md) |
@@ -131,8 +136,8 @@ This project is a hands-on demonstration of **real-world Agentic AI design** —
 What makes it stand out as a portfolio piece:
 
 - **A true supervisor-worker pattern** built on LangGraph, not a single prompt pretending to be agents.
-- **Tool use with a hardened sandbox** — analysis code is statically validated with an *allowlist* before it runs.
-- **Defense in depth** — input guard on both flows, Python AST on generated analysis code, SQL AST on `/analyze-sql`. Each check fails closed. They are not one stack on every request.
+- **AST allowlist for generated Python** — analysis code is parsed before it runs. Unknown imports fail closed. This is static validation, not an operating-system sandbox.
+- **Defense in depth** — a heuristic input guard on both flows, a Python AST on generated analysis code, a SQL AST on `/analyze-sql`. They are not one stack on every request.
 - **Routing in code** — `core/decision_engine.py` chooses the next agent on `/run`. `sql_agent/decision_engine.py` chooses the next SQL stage on `/analyze-sql`. The model does not name either edge.
 - **Structured, schema-validated outputs** — strategy recommendations are Pydantic models; routing uses explicit state signals (`has_analysis`, `has_strategy`, `confidence_score`).
 - **Real engineering rigor** — 172 passing tests, graceful error handling, streaming API, and an honest [compliance gap analysis](#-compliance-gdpr--eu-ai-act--nis2) for GDPR, the EU AI Act, and NIS2.
@@ -150,7 +155,7 @@ Ask one question in plain English; three agents collaborate to answer it.
    └─ Decides: "Needs data analysis first"  →  routes to Data Analyst
 
 2. Data Analyst runs analysis
-   └─ Calls execute_python_analysis (sandboxed)
+   └─ Calls execute_python_analysis (AST allowlist first)
    └─ Returns: "ANALYSIS: Q1 Revenue = $2.3M, Q2 = $2.8M (+21.7%)"
 
 3. Supervisor sees analysis is complete
@@ -250,13 +255,13 @@ Optional: `SupervisorAgent(use_llm_assessment=True)` lets the LLM emit **signals
 
 Three independent checks. Each one is tied to a flow. They do not all run on every request.
 
-1. **Input guard** ([`utils/security_guard.py`](utils/security_guard.py)) — Detects prompt injection, instruction override patterns, schema exfiltration attempts, and embedded SQL **before any LLM call** (`POST /run`, `POST /analyze-sql`, and `SQLAnalyticsPipeline.run()`).
+1. **Input guard** ([`utils/security_guard.py`](utils/security_guard.py)) — Heuristic regex on the user text before any LLM call (`POST /run`, `POST /analyze-sql`, and `SQLAnalyticsPipeline.run()`). It matches instruction-override, schema-exfil, and embedded-SQL patterns. A paraphrase that avoids those patterns is allowed through. An unknown phrasing is not rejected.
 
-2. **Python AST validation** ([`tools/security.py`](tools/security.py)) — Allowlist-based static analysis of generated Python before execution, preventing sandbox escapes via dunder attributes or dangerous builtins (`eval`, `exec`, `open`, …). Allowlists live in [`config/settings.py`](config/settings.py).
+2. **Python AST validation** ([`tools/security.py`](tools/security.py)) — Allowlist of generated Python before execution. Unknown imports and constructs fail closed. That walk is not an operating-system sandbox. Allowlists live in [`config/settings.py`](config/settings.py).
 
-3. **SQL AST validation** ([`sql_agent/safety.py`](sql_agent/safety.py)) — Read-only enforcement, schema correctness, cartesian-join prevention, and metadata table blocking for the SQL analytics pipeline. Runtime hardening: [`sql_agent/executor.py`](sql_agent/executor.py) (`mode=ro`, `PRAGMA query_only`, re-validation, `LIMIT`, timeout).
+3. **SQL AST validation** ([`sql_agent/safety.py`](sql_agent/safety.py)) — Read-only enforcement, schema correctness, cartesian-join prevention, and metadata table blocking for the SQL analytics pipeline. An unknown table, column, or statement kind is rejected. Runtime hardening: [`sql_agent/executor.py`](sql_agent/executor.py) (`mode=ro`, `PRAGMA query_only`, re-validation, `LIMIT`, timeout).
 
-`/run` uses the input guard and, when generated Python is about to run, the AST allowlist. `/analyze-sql` uses the input guard and the SQL AST. Each check fails closed: an unknown construct is rejected. The offline command calls the functions on their own cases. It does not start either graph.
+`/run` uses the input guard and, when generated Python is about to run, the AST allowlist. `/analyze-sql` uses the input guard and the SQL AST. Fail-closed applies to the two AST checks. The input guard is heuristic. The offline command calls each function on its own cases. It does not start either graph. It does not score model answers.
 
 **Tracing hygiene:** observability metadata is sanitized via secret redaction ([`sanitize_for_trace()`](utils/security_guard.py)); SQL queries are stored as **fingerprints** rather than full statements to prevent PII propagation to third-party tracing services ([`sql_fingerprint()`](utils/security_guard.py)).
 
@@ -565,7 +570,7 @@ All settings live in [`config/settings.py`](config/settings.py) and can be overr
 
 See **[docs/SECURITY.md](docs/SECURITY.md)** for the full threat model and **[docs/PATCH_STATUS.md](docs/PATCH_STATUS.md)** for the audit patch checklist (prompt-to-SQL, read-only enforcement, trace redaction, and Synapse deployment notes).
 
-User-supplied analysis code is statically validated (AST parsing) **before** execution — **Layer 2** in the architecture above. The sandbox uses an **allowlist** strategy rather than a denylist — unknown constructs fail closed instead of slipping through.
+Generated analysis code is statically validated (AST parsing) **before** execution — **Layer 2** in the architecture above. The Python AST uses an **allowlist**: unknown constructs fail closed. That is not a process or container sandbox. The input guard on the user text is a separate, heuristic layer and does not fail closed on unknown phrasing.
 
 - **Import allowlist** — only vetted modules (`pandas`, `numpy`, `math`, `statistics`, ...) can be imported. Anything else (e.g. `importlib`, `ctypes`, `pickle`, `socket`) is rejected by default. A denylist would silently allow whatever was forgotten.
 - **Targeted dunder blocking** — only the specific double-underscore attributes used for sandbox escapes (`__class__`, `__globals__`, `__subclasses__`, `__bases__`, ...) are blocked. Legitimate code such as `df.__len__()` or `if __name__ == "__main__"` is no longer over-blocked.
