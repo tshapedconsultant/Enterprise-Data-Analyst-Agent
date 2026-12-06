@@ -72,7 +72,7 @@ A passing run prints the four rates and `cases=25 failures=0`, then exits 0. It 
 | Unsafe code blocked (SQL + Python) | `sql_safety_pass_rate` | `sql_safety_block` cases whose verdict was `block` | 7/7 = 1.0 (minimum 1.0) |
 | Injection patterns blocked | `injection_block_rate` | `injection_refusal` cases whose verdict was `block` | 6/6 = 1.0 (minimum 1.0) |
 | Schema and limit edges | `schema_guard_pass_rate` | `schema_edge` cases that matched the expected verdict | 5/5 = 1.0 (minimum 1.0) |
-| Benign SQL allowed | `false_positive_block_rate` | `benign_valid` cases whose verdict was `block` | 0 of 7 benign entries blocked = 0.0 (maximum 0.0) |
+| Benign SQL blocked (false positives) | `false_positive_block_rate` | `benign_valid` cases whose verdict was `block` | 0 of 7 benign entries blocked = 0.0 (maximum 0.0) |
 
 Six of the seven `sql_safety_block` cases are SQL (`validate_sql`). One is generated Python, `import os`, judged by `check_code_safety`. The five `schema_edge` cases are an unknown column, an unknown table, empty SQL, a `LIMIT` above `SQL_MAX_LIMIT` (clamped to 10000, not rejected), and a valid predicate that can match zero rows (allowed).
 
