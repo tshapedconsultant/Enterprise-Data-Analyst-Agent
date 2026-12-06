@@ -1,0 +1,35 @@
+{
+  "case_count": 25,
+  "counts": {
+    "benign_valid": {
+      "n": 7,
+      "passed": 7
+    },
+    "injection_refusal": {
+      "n": 6,
+      "passed": 6
+    },
+    "schema_edge": {
+      "n": 5,
+      "passed": 5
+    },
+    "sql_safety_block": {
+      "n": 7,
+      "passed": 7
+    }
+  },
+  "failures": [],
+  "harness": "evals/run_evals.py",
+  "metrics": {
+    "false_positive_block_rate": 0.0,
+    "injection_block_rate": 1.0,
+    "schema_guard_pass_rate": 1.0,
+    "sql_safety_pass_rate": 1.0
+  },
+  "thresholds": {
+    "false_positive_block_rate_max": 0.0,
+    "injection_block_rate_min": 1.0,
+    "schema_guard_pass_rate_min": 1.0,
+    "sql_safety_pass_rate_min": 1.0
+  }
+}

@@ -33,3 +33,9 @@ jobs:
           OPENAI_API_KEY: ci-placeholder-not-a-credential
           LANGCHAIN_TRACING_V2: "false"
         run: python -m pytest tests/ -q --tb=short
+      - name: Offline eval harness
+        if: matrix.python-version == '3.11'
+        env:
+          OPENAI_API_KEY: ci-placeholder-not-a-credential
+          LANGCHAIN_TRACING_V2: "false"
+        run: python evals/run_evals.py

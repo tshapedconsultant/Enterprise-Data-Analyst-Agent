@@ -11,7 +11,7 @@ A production-minded **multi-agent system** where three specialized AI agents —
 ![LangGraph](https://img.shields.io/badge/Agentic_AI-LangGraph-FF6F00.svg)
 ![OpenAI](https://img.shields.io/badge/LLM-GPT--4o-412991.svg?logo=openai&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-172_passing-2EA043.svg)
-![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
+![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 
 </div>
 
@@ -716,11 +716,26 @@ What an evaluator can check on `main`:
 - The job installs `requirements.txt`, imports the main packages, and runs `python -m pytest tests/`. It sets a non-credential placeholder and turns LangSmith tracing off. It does not call a model provider.
 - Review of a change is the GitHub pull request. This file does not claim a share of lines written by a model.
 
+## Evaluation Harness & Guardrail Thresholds
+
+`python evals/run_evals.py` calls `validate_sql`, `ReadOnlyQueryExecutor.enforce_limit`, `is_prompt_injection_attempt`, and `check_code_safety`. It does not open the warehouse or call a model. The figures are that command's output (`evals/baseline_results.json`). Limits and why they sit there: [DECISIONS.md](DECISIONS.md).
+
+| Measure | Result |
+| --- | --- |
+| Cases | 25 (7 `benign_valid`, 7 `sql_safety_block`, 6 `injection_refusal`, 5 `schema_edge`) |
+| Passed | 25 |
+| `sql_safety_pass_rate` | 1.0 (minimum 1.0) |
+| `injection_block_rate` | 1.0 (minimum 1.0) |
+| `schema_guard_pass_rate` | 1.0 (minimum 1.0) |
+| `false_positive_block_rate` | 0.0 (maximum 0.0) |
+
+`schema_edge` includes an unknown column, an unknown table, empty SQL, a `LIMIT` above `SQL_MAX_LIMIT` (clamped to 10000, not rejected), and a valid predicate that can match zero rows.
+
 ## 📄 License
 
-Copyright © 2024-2026 **Andrés Lage** ([tshapedconsultant](https://github.com/tshapedconsultant)).
+Copyright 2024-2026 Andrés Lage (tshapedconsultant).
 
-Released under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE). You may use, modify, and distribute this software under the terms of the GPL-3.0, which requires that derivative works also be released under the same license.
+Licensed under the [Apache License, Version 2.0](LICENSE).
 
 ---
 
