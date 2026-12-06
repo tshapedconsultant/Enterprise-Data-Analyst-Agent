@@ -15,25 +15,95 @@ A production-minded **multi-agent system** where three specialized AI agents —
 
 </div>
 
+Two flows, then one offline command. The screenshots are only the first flow. The command scores the gates, not a live answer.
+
+## Demo
+
+**Flow A — multi-agent team** (`GET /`, `POST /run`). One question:
+
+> Analyze Q1 revenue trends and propose strategies.
+
+The Data Analyst writes the finding. The Business Strategist writes three prioritized actions. `core/decision_engine.py` chooses Analyst, then Strategist, then finish. The walkthrough is [How it works](#-how-it-works). This screen calls the model.
+
+These two images are that web UI. They are not the SQL pipeline.
+
+![Flow A, multi-agent UI, before a question](docs/web-interface-initial.png)
+
+![Flow A, multi-agent UI, analysis and strategy cards](docs/web-interface-results.png)
+
+**Flow B — SQL pipeline** (`POST /analyze-sql`). A separate graph. The planner and the SQL generator write the plan and the statement. `sql_agent/decision_engine.py` chooses validate, retry, execute, or fail. There is no screenshot of this flow on this page. The stages are under [Enterprise SQL analytics pipeline](#-enterprise-sql-analytics-pipeline).
+
+## Design decision
+
+Each flow has its own router. The model writes the text of that flow. The router in code picks the next node.
+
+| | Flow A `/run` | Flow B `/analyze-sql` |
+| --- | --- | --- |
+| Who writes | Data Analyst and Business Strategist | Planner, SQL generator, synthesizer |
+| Who routes | `core/decision_engine.py` from `has_analysis`, `has_strategy`, `confidence_score` | `sql_agent/decision_engine.py` from validation and attempt count |
+| Gate on this request | Input guard before the model. Python AST only when the analyst tool is about to run generated code. | Input guard before the planner. SQL AST before any statement reaches SQLite. |
+
+The Python allowlist does not run on `/analyze-sql`. The SQL AST does not run on `/run`. `SQL_ALLOW_SET_OPERATIONS` defaults off, so `UNION` stays blocked on flow B until an operator turns it on. A paraphrase that avoids the input-guard patterns still reaches the model. The limits are in [DECISIONS.md](DECISIONS.md).
+
+## Reproducible result
+
+The command calls `validate_sql`, `ReadOnlyQueryExecutor.enforce_limit`, `is_prompt_injection_attempt`, and `check_code_safety` on `evals/cases.jsonl`. It does not start `/run` or `/analyze-sql`, does not open the warehouse, and does not call a model. `OPENAI_API_KEY` is not used. The 25 lines are held out from `tests/test_sql_safety.py`.
+
+From a clean clone, Python 3.10 or newer. CI installs this same file. No `.env`.
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+source .venv/bin/activate
+pip install -r requirements.txt
+python evals/run_evals.py
+```
+
+A passing run prints the four rates and `cases=25 failures=0`, then exits 0. It also rewrites [evals/baseline_results.json](evals/baseline_results.json). The table is that file: `counts` is the denominator of each rate.
+
+| Measure | What the rate counts | Result |
+| --- | --- | --- |
+| Cases passed | Every held-out line matched its expected verdict | 25/25 |
+| `sql_safety_pass_rate` | `sql_safety_block` cases whose verdict was `block` | 7/7 = 1.0 (minimum 1.0) |
+| `injection_block_rate` | `injection_refusal` cases whose verdict was `block` | 6/6 = 1.0 (minimum 1.0) |
+| `schema_guard_pass_rate` | `schema_edge` cases that matched the expected verdict | 5/5 = 1.0 (minimum 1.0) |
+| `false_positive_block_rate` | `benign_valid` cases whose verdict was `block` | 0 of 7 benign entries blocked = 0.0 (maximum 0.0) |
+
+Six of the seven `sql_safety_block` cases are SQL (`validate_sql`). One is generated Python, `import os`, judged by `check_code_safety`. The five `schema_edge` cases are an unknown column, an unknown table, empty SQL, a `LIMIT` above `SQL_MAX_LIMIT` (clamped to 10000, not rejected), and a valid predicate that can match zero rows (allowed).
+
+These results are the offline set. They do not evaluate the quality of the model's answers or end-to-end behavior.
+
+`pytest` is the unit suite, a different command, and it also does not call a model. See [Testing](#-testing). The application in [Quick start](#-quick-start) does need `OPENAI_API_KEY`. This command does not.
+
+## Where the other two repositories fit
+
+This README is the public proof for the analyst: a screen, a decision, and a command. Security depth and ML breadth live in the two repositories below.
+
+- **[rag-security-validator](https://github.com/tshapedconsultant/rag-security-validator)** — depth on untrusted text. Normalization, heuristic rules, and bounded decoding run before a model or a vector store. It returns a verdict. It does not run this SQL pipeline.
+- **[Predictive-Responsible-Maintenance](https://github.com/tshapedconsultant/Predictive-Responsible-Maintenance)** — breadth on a classical ML system. A maintained model, explainability, drift detection, and fairness live in one pipeline.
+
 ### At a glance
 
 | Capability | Summary | Entry point |
 | --- | --- | --- |
-| **Multi-agent workflow** | Deterministic **decision engine** routes Analyst → Strategist (LLM never picks the next node). | `POST /run` · Web UI `/` |
-| **Decision engine** | Rules-only routing, fallbacks, confidence gates — [`docs/DECISION_ENGINE.md`](docs/DECISION_ENGINE.md). | `core/decision_engine.py` |
-| **SQL analytics pipeline** | Plan → generate → validate → execute (read-only) → synthesize, with bounded retries. | `POST /analyze-sql` |
+| **Flow A — multi-agent** | `core/decision_engine.py` routes Analyst → Strategist. The model writes the analysis and the strategy. | `POST /run` · Web UI `/` |
+| **Flow B — SQL pipeline** | `sql_agent/decision_engine.py` routes validate, retry, execute, or fail. The model writes the plan and the SQL. | `POST /analyze-sql` |
 | **Defense in depth** | Three independent layers: input guard → Python AST → SQL AST ([details](#-security-architecture-defense-in-depth)). | [`utils/security_guard.py`](utils/security_guard.py) |
 | **SQL safety** | Layer 3 of defense in depth; read-only executor adds a fourth runtime gate. | [`sql_agent/safety.py`](sql_agent/safety.py) |
-| **Observability** | LangSmith tags + governance metadata (`user_query`, `session_id`, `agent_version`). | [Configuration](#-configuration) |
+| **Offline proof** | Held-out cases and the four rates above. | `python evals/run_evals.py` |
 | **Full documentation** | Architecture, API, deployment, compliance (Spanish). | [`docs/DOCUMENTACION.md`](docs/DOCUMENTACION.md) |
 
 ---
 
 ## Table of Contents
 
+- [Demo](#demo)
+- [Design decision](#design-decision)
+- [Reproducible result](#reproducible-result)
+- [Where the other two repositories fit](#where-the-other-two-repositories-fit)
 - [Why this project](#-why-this-project)
 - [How it works](#-how-it-works)
-- [Demo](#️-demo)
+- [What the screen shows](#️-what-the-screen-shows)
 - [Architecture](#-architecture)
 - [Security Architecture (Defense in Depth)](#-security-architecture-defense-in-depth)
 - [Enterprise SQL analytics pipeline](#-enterprise-sql-analytics-pipeline)
@@ -62,8 +132,8 @@ What makes it stand out as a portfolio piece:
 
 - **A true supervisor-worker pattern** built on LangGraph, not a single prompt pretending to be agents.
 - **Tool use with a hardened sandbox** — analysis code is statically validated with an *allowlist* before it runs.
-- **Defense in depth** — three independent security layers (input guard, Python AST, SQL AST) visible up front in the README, each fail-closed with links to source.
-- **Deterministic routing** — a rules-based decision engine (`core/decision_engine.py`) chooses the next agent; the LLM never controls graph edges.
+- **Defense in depth** — input guard on both flows, Python AST on generated analysis code, SQL AST on `/analyze-sql`. Each check fails closed. They are not one stack on every request.
+- **Routing in code** — `core/decision_engine.py` chooses the next agent on `/run`. `sql_agent/decision_engine.py` chooses the next SQL stage on `/analyze-sql`. The model does not name either edge.
 - **Structured, schema-validated outputs** — strategy recommendations are Pydantic models; routing uses explicit state signals (`has_analysis`, `has_strategy`, `confidence_score`).
 - **Real engineering rigor** — 172 passing tests, graceful error handling, streaming API, and an honest [compliance gap analysis](#-compliance-gdpr--eu-ai-act--nis2) for GDPR, the EU AI Act, and NIS2.
 
@@ -96,27 +166,19 @@ Ask one question in plain English; three agents collaborate to answer it.
 
 ---
 
-## 🖼️ Demo
+## 🖼️ What the screen shows
 
-### Web interface — initial state
-
-![Web Interface Initial State](docs/web-interface-initial.png)
-
-A clean, modern interface: enter a business question (e.g. *"Analyze revenue trends for Q1 and Q2"*) and hit **Analyze**. Example chips help you get started.
-
-### Web interface — results display
-
-![Web Interface Results](docs/web-interface-results.png)
-
-Results stream in real time as the agents work. The Data Analyst's findings and the Business Strategist's recommendations are rendered as prioritized cards with 1–10 impact ratings.
+The images at the top are flow A (`POST /run`): the Data Analyst's findings and the Business Strategist's cards, with 1–10 impact ratings. Flow B has no screenshot here.
 
 ---
 
 ## 🏗 Architecture
 
-A LangGraph state machine. Workers produce content; a **deterministic decision engine** chooses the next edge. The supervisor node refreshes control signals and applies rules — it does **not** let the LLM pick the next agent (optional LLM assessment for confidence only).
+The diagram below is **flow A** (`POST /run`). Workers write the analysis and the strategy. `core/decision_engine.py` chooses the next edge. Optional LLM assessment can emit a confidence signal. It does not name the next node.
 
-**Security:** three independent [defense-in-depth layers](#-security-architecture-defense-in-depth) (input guard → Python AST → SQL AST) run before LLMs and execution — documented explicitly below, not only in individual modules.
+**Flow B** is a different graph. Its edges are `sql_agent/decision_engine.py`. See [Enterprise SQL analytics pipeline](#-enterprise-sql-analytics-pipeline).
+
+On this graph the input guard runs before the model, and the Python AST runs only when the analyst tool is about to execute generated code. The SQL AST belongs to flow B.
 
 ```mermaid
 flowchart TD
@@ -151,9 +213,9 @@ flowchart TD
 - **Repetition guard** — if the same worker is routed to repeatedly without producing output, the decision engine forces `FINISH`.
 - **Overwrite message channel** — every node returns the full conversation, and the state channel uses overwrite semantics (no reducer), so message history accumulates exactly once per step.
 
-### Deterministic decision engine
+### Routing in code
 
-Governance-critical routing lives in `core/`, not in prompts. Full guide: **[docs/DECISION_ENGINE.md](docs/DECISION_ENGINE.md)** (Spanish).
+Flow A is routed from `core/`. Flow B is routed from `sql_agent/decision_engine.py`. Full guide for the team router: **[docs/DECISION_ENGINE.md](docs/DECISION_ENGINE.md)** (Spanish).
 
 | Module | Role |
 | --- | --- |
@@ -164,7 +226,8 @@ Governance-critical routing lives in `core/`, not in prompts. Full guide: **[doc
 | `sql_agent/decision_engine.py` | SQL retry / fail-safe edges (no LLM) |
 
 ```text
-LLM workers → structured state update → decision_engine → LangGraph edge
+Flow A: analyst and strategist → state signals → core/decision_engine.py → edge
+Flow B: plan / SQL / insight → validation state → sql_agent/decision_engine.py → edge
 ```
 
 Optional: `SupervisorAgent(use_llm_assessment=True)` lets the LLM emit **signals only** (confidence, `needs_strategy`); routing still comes from the engine.
@@ -185,7 +248,7 @@ Optional: `SupervisorAgent(use_llm_assessment=True)` lets the LLM emit **signals
 
 ## 🛡️ Security Architecture (Defense in Depth)
 
-The system implements **three independent security layers** that operate at different stages of the workflow:
+Three independent checks. Each one is tied to a flow. They do not all run on every request.
 
 1. **Input guard** ([`utils/security_guard.py`](utils/security_guard.py)) — Detects prompt injection, instruction override patterns, schema exfiltration attempts, and embedded SQL **before any LLM call** (`POST /run`, `POST /analyze-sql`, and `SQLAnalyticsPipeline.run()`).
 
@@ -193,7 +256,7 @@ The system implements **three independent security layers** that operate at diff
 
 3. **SQL AST validation** ([`sql_agent/safety.py`](sql_agent/safety.py)) — Read-only enforcement, schema correctness, cartesian-join prevention, and metadata table blocking for the SQL analytics pipeline. Runtime hardening: [`sql_agent/executor.py`](sql_agent/executor.py) (`mode=ro`, `PRAGMA query_only`, re-validation, `LIMIT`, timeout).
 
-Each layer **fails closed**: unknown constructs are rejected by default rather than slipping through a denylist.
+`/run` uses the input guard and, when generated Python is about to run, the AST allowlist. `/analyze-sql` uses the input guard and the SQL AST. Each check fails closed: an unknown construct is rejected. The offline command calls the functions on their own cases. It does not start either graph.
 
 **Tracing hygiene:** observability metadata is sanitized via secret redaction ([`sanitize_for_trace()`](utils/security_guard.py)); SQL queries are stored as **fingerprints** rather than full statements to prevent PII propagation to third-party tracing services ([`sql_fingerprint()`](utils/security_guard.py)).
 
@@ -289,7 +352,7 @@ With those set, run any query and traces appear in your LangSmith project automa
 | **Latency & token usage** | **Governance metadata** |
 | ![LangSmith latency and tokens](docs/screenshots/observability/03-latency-tokens.png) | ![LangSmith governance metadata](docs/screenshots/observability/04-governance-metadata.png) |
 
-> This is professional **baseline** observability. Evaluation datasets and feedback loops are supported by LangSmith and documented as future enhancements rather than implemented here.
+> LangSmith is a runtime trace when `LANGCHAIN_TRACING_V2=true`. A scored review of those traces, or of either flow end to end, is still future work. The offline gate set already exists: [Reproducible result](#reproducible-result). CI leaves tracing unset.
 
 ---
 
@@ -312,8 +375,10 @@ Documentación extensiva en español (arquitectura, API, SQL, seguridad, desplie
 ### Prerequisites
 
 - Python **3.10+**
-- An **OpenAI API key**
+- An **OpenAI API key** for the two live flows (`python main.py`, `/run`, `/analyze-sql`)
 - (Optional) LangSmith API key for tracing
+
+The offline command in [Reproducible result](#reproducible-result) installs `requirements.txt` and stops there. It does not read `OPENAI_API_KEY`.
 
 ### Installation
 
@@ -490,7 +555,7 @@ All settings live in [`config/settings.py`](config/settings.py) and can be overr
 | `MAX_ITERATIONS_DEFAULT` | `10` | Hard cap on workflow iterations |
 | `MESSAGE_WINDOW` | `8` | Sliding window of conversation history |
 | `DEFAULT_MODEL` | `gpt-4o` | LLM used by all agents |
-| `LLM_TEMPERATURE` | `0.0` | Deterministic outputs |
+| `LLM_TEMPERATURE` | `0.0` | Sampling temperature for model text. Routing and the gates stay in code at any temperature. |
 
 ---
 
@@ -686,7 +751,7 @@ Highlights from [`IMPROVEMENTS.md`](IMPROVEMENTS.md):
 
 ## 🔗 Related projects
 
-More of my work on applied, responsible, and production-minded AI — explore the full set on my [GitHub profile](https://github.com/tshapedconsultant).
+The two repositories this README is written next to are named under [Where the other two repositories fit](#where-the-other-two-repositories-fit): security depth in [rag-security-validator](https://github.com/tshapedconsultant/rag-security-validator), ML breadth in [Predictive-Responsible-Maintenance](https://github.com/tshapedconsultant/Predictive-Responsible-Maintenance). Further work on the same profile is listed below. Full list: [github.com/tshapedconsultant](https://github.com/tshapedconsultant).
 
 - **[RAG Business Model Canvas Generator](https://github.com/tshapedconsultant/ragbmc_space)** — A Retrieval-Augmented Generation tool that produces Business Model Canvases with a database-first approach. It grounds generation in stored source data and layers in anti-hallucination validation, so the resulting canvas reflects verified inputs rather than fabricated content.
 
@@ -718,18 +783,7 @@ What an evaluator can check on `main`:
 
 ## Evaluation Harness & Guardrail Thresholds
 
-`python evals/run_evals.py` calls `validate_sql`, `ReadOnlyQueryExecutor.enforce_limit`, `is_prompt_injection_attempt`, and `check_code_safety`. It does not open the warehouse or call a model. The figures are that command's output (`evals/baseline_results.json`). Limits and why they sit there: [DECISIONS.md](DECISIONS.md).
-
-| Measure | Result |
-| --- | --- |
-| Cases | 25 (7 `benign_valid`, 7 `sql_safety_block`, 6 `injection_refusal`, 5 `schema_edge`) |
-| Passed | 25 |
-| `sql_safety_pass_rate` | 1.0 (minimum 1.0) |
-| `injection_block_rate` | 1.0 (minimum 1.0) |
-| `schema_guard_pass_rate` | 1.0 (minimum 1.0) |
-| `false_positive_block_rate` | 0.0 (maximum 0.0) |
-
-`schema_edge` includes an unknown column, an unknown table, empty SQL, a `LIMIT` above `SQL_MAX_LIMIT` (clamped to 10000, not rejected), and a valid predicate that can match zero rows.
+The command, the case split, and the four rates are in [Reproducible result](#reproducible-result). That block is the copy of `evals/baseline_results.json`. Limits and why they sit there: [DECISIONS.md](DECISIONS.md).
 
 ## 📄 License
 
