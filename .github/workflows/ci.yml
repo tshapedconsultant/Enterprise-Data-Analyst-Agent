@@ -32,4 +32,9 @@ jobs:
         env:
           OPENAI_API_KEY: ci-placeholder-not-a-credential
           LANGCHAIN_TRACING_V2: "false"
-        run: python -m pytest tests/ -q --tb=short
+        run: |
+          python -m pytest tests/ -q --tb=short \
+            --cov=sql_agent --cov=core --cov=tools --cov=utils \
+            --cov=workflow --cov=api --cov=agents --cov=config \
+            --cov-report=term-missing --cov-report=json:coverage.json
+          python scripts/coverage_gate.py
