@@ -105,15 +105,21 @@ class TestSupervisorAgent:
         assert supervisor.llm == mock_llm
         assert supervisor._assessment_chain is None
     
-    @patch('agents.supervisor.ChatOpenAI')
+    @patch("langchain_openai.ChatOpenAI")
     def test_supervisor_creates_llm_if_none(self, mock_chat_openai):
-        """Test that supervisor creates LLM if not provided."""
+        """Test that supervisor creates LLM if not provided.
+
+        ChatOpenAI is imported inside ``SupervisorAgent.__init__``, so the
+        patch target is the library, not the supervisor module. The mock
+        must be what gets stored, so this test never builds a live client.
+        """
         mock_llm_instance = Mock()
         mock_chat_openai.return_value = mock_llm_instance
-        
+
         supervisor = SupervisorAgent()
-        
-        assert supervisor.llm is not None
+
+        assert supervisor.llm is mock_llm_instance
+        mock_chat_openai.assert_called_once()
     
     def test_supervisor_decide_returns_valid_agent(self, mock_llm, sample_state):
         """Test deterministic routing returns valid agent names."""
