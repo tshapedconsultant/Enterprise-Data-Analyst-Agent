@@ -706,6 +706,16 @@ More of my work on applied, responsible, and production-minded AI — explore th
 - Built with [LangChain](https://www.langchain.com/) and [LangGraph](https://github.com/langchain-ai/langgraph)
 - API by [FastAPI](https://fastapi.tiangolo.com/) · LLM by OpenAI GPT-4o
 
+## AI-assisted development
+
+`AGENTS.md` and `.cursor/rules/00-project-guardrails.mdc` are the instructions for this branch. Routing is the decision engine. The model does not choose the next node. SQL execution stays on the read-only path. The Python AST allowlist is not an operating-system sandbox.
+
+What an evaluator can check on `main`:
+
+- `.github/workflows/ci.yml` runs on push and pull request, on Python 3.11 and 3.12.
+- The job installs `requirements.txt`, imports the main packages, and runs `python -m pytest tests/`. It sets a non-credential placeholder and turns LangSmith tracing off. It does not call a model provider.
+- Review of a change is the GitHub pull request. This file does not claim a share of lines written by a model.
+
 ## 📄 License
 
 Copyright © 2024-2026 **Andrés Lage** ([tshapedconsultant](https://github.com/tshapedconsultant)).

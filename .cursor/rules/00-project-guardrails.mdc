@@ -1,0 +1,12 @@
+---
+description: Guardrails for the Enterprise Data Analyst Agent. Read AGENTS.md before editing.
+alwaysApply: true
+---
+
+# Project guardrails
+
+Read `AGENTS.md` before changing this repository. It describes `main`. Do not document uncommitted work on another branch as released behavior.
+
+Routing stays in the decision engines. The LLM does not pick the next node. SQL stays read-only. Generated Python must pass the AST allowlist. That allowlist is not an OS sandbox.
+
+Before accepting a change: inspect the code and tests, do not invent APIs, keep secrets out of the repo, add a regression test when fixing a defect, and run `python -m pytest tests/ -q --tb=short` with `LANGCHAIN_TRACING_V2=false` and no live provider call. Do not ignore `tests/test_workflow.py`.
