@@ -784,7 +784,7 @@ What an evaluator can check on `main`:
 
 - `.github/workflows/ci.yml` runs on push and pull request, on Python 3.11 and 3.12.
 - The job installs `requirements.txt`, imports the main packages, and runs `python -m pytest tests/`. It sets a non-credential placeholder and turns LangSmith tracing off. It does not call a model provider.
-- Review of a change is the GitHub pull request. This file does not claim a share of lines written by a model.
+- The commits that added this section were pushed directly to `main`. GitHub does not associate them with a pull request, so they are not pull-request review evidence. Later changes should go through a pull request so the approval, the tests, and the review stay on the record. This file does not claim a share of lines written by a model.
 
 ## Evaluation Harness & Guardrail Thresholds
 
