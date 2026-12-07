@@ -12,7 +12,7 @@ from typing import Optional
 from pydantic import BaseModel, Field, field_validator
 
 from config import DEFAULT_MODEL, LLM_TEMPERATURE, VALID_AGENTS
-from core.confidence_gates import should_trust_output
+from core.confidence_gates import passes_execution_gate, should_trust_output
 from core.decision_engine import RoutingDecision, decide_next_step, normalize_agent
 from core.fallback_policy import (
     ASK_FOR_CLARIFICATION,
@@ -159,6 +159,16 @@ Do NOT choose the next agent — routing is handled by a separate rules engine."
                 and working.get("has_strategy")
             ):
                 return "FINISH", "Strategy already completed. Task is finished."
+
+            # Fallback already ran. approve_execution is not consulted here.
+            # This gate is what stops the graph in workflow/team.py from
+            # starting the next worker.
+            if next_agent != "FINISH" and not passes_execution_gate(working):
+                return (
+                    "FINISH",
+                    "Execution gate refused the next worker: a worker error is set, "
+                    "confidence is below the trust minimum, or an uncertainty flag is present.",
+                )
 
             return next_agent, decision.reasoning
 

@@ -125,7 +125,8 @@ class EnterpriseDataTeam:
         graph.add_edge("Data_Analyst", "supervisor")
         graph.add_edge("Business_Strategist", "supervisor")
         
-        # Supervisor routes conditionally based on next_agent
+        # Supervisor.decide applies passes_execution_gate before it names a
+        # worker. This edge only follows that decision.
         graph.add_conditional_edges(
             "supervisor",
             lambda state: state.get("next_agent", "FINISH"),

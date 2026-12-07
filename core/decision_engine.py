@@ -92,7 +92,14 @@ def decide_next_step(
 
 
 def approve_execution(state: Mapping[str, Any]) -> bool:
-    """Whether a worker step should be allowed to run (pre-routing guard)."""
+    """Error-count helper. The supervisor does not call this.
+
+    An empty mapping returns True because ``error_count`` defaults to 0 and
+    ``last_error`` is absent. That result is not permission to run a worker.
+    ``SupervisorAgent.decide`` uses ``passes_execution_gate`` for that
+    decision. ``apply_fallback`` is the clarification check and is separate
+    from both.
+    """
     if int(state.get("error_count", 0)) >= 2:
         return False
     if state.get("last_error") and float(state.get("confidence_score", 1.0)) < 0.5:

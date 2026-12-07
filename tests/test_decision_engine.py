@@ -173,6 +173,27 @@ class TestSupervisorDecide:
         assert next_agent == "Data_Analyst"
         assert reasoning
 
+    def test_execution_gate_blocks_the_next_worker_after_an_error(self, mock_llm):
+        SupervisorAgent = _load_supervisor_class()
+        supervisor = SupervisorAgent(llm=mock_llm, use_llm_assessment=False)
+        state = create_initial_state("Q")
+        state["messages"] = list(state["messages"]) + [
+            AIMessage(content="ANALYSIS: done"),
+        ]
+        state["last_error"] = "worker failed"
+        next_agent, reasoning = supervisor.decide(state)
+        assert next_agent == "FINISH"
+        assert "Execution gate refused" in reasoning
+
+    def test_execution_gate_blocks_when_the_analysis_need_is_unclear(self, mock_llm):
+        SupervisorAgent = _load_supervisor_class()
+        supervisor = SupervisorAgent(llm=mock_llm, use_llm_assessment=False)
+        state = create_initial_state("Analyze revenue")
+        state["needs_analysis"] = False
+        next_agent, reasoning = supervisor.decide(state)
+        assert next_agent == "FINISH"
+        assert "Execution gate refused" in reasoning
+
 
 class TestSQLDecisionEngine:
     def test_cache_hit_goes_to_validate(self):
