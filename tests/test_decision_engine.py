@@ -5,9 +5,9 @@ Tests for deterministic routing (core + sql_agent decision engines).
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from core.decision_engine import decide_next_step, normalize_agent
+from core.decision_engine import approve_execution, decide_next_step, normalize_agent
 from core.fallback_policy import ASK_FOR_CLARIFICATION, apply_fallback
-from core.confidence_gates import should_trust_output
+from core.confidence_gates import passes_execution_gate, should_trust_output
 from core.state import create_initial_state
 from core.state_signals import refresh_control_signals
 
@@ -36,7 +36,18 @@ from sql_agent.decision_engine import (
 class TestConfidenceGates:
     def test_should_trust_output(self):
         assert should_trust_output(0.85)
+        assert should_trust_output(0.7)
         assert not should_trust_output(0.4)
+        assert should_trust_output(0.6, minimum=0.5)
+        assert not should_trust_output(0.6)
+
+    def test_execution_gate_requires_trust_and_clean_signals(self):
+        trusted = {"confidence_score": 0.91}
+        assert passes_execution_gate(trusted) is True
+        assert passes_execution_gate({"confidence_score": 0.91, "last_error": "worker failed"}) is False
+        assert passes_execution_gate({"confidence_score": 0.2}) is False
+        assert passes_execution_gate({}) is False
+        assert passes_execution_gate({"confidence_score": 0.95, "uncertainty_flags": ["thin evidence"]}) is False
 
 
 class TestDecisionEngine:
@@ -74,6 +85,67 @@ class TestDecisionEngine:
     def test_normalize_invalid_agent(self):
         assert normalize_agent("bogus") == "FINISH"
         assert normalize_agent("data_analyst") == "Data_Analyst"
+
+    def test_finish_on_iteration_cap(self):
+        decision = decide_next_step({"iteration_count": 3}, max_iterations=3)
+        assert decision.next_agent == "FINISH"
+        assert "Maximum iterations" in decision.reasoning
+
+    def test_finish_on_sql_error(self):
+        decision = decide_next_step({"has_sql_error": True})
+        assert decision.next_agent == "FINISH"
+        assert "SQL error" in decision.reasoning
+
+    def test_finish_on_schema_mismatch(self):
+        decision = decide_next_step({"missing_schema_match": True})
+        assert "Schema mismatch" in decision.reasoning
+
+    def test_finish_when_strategy_has_no_analysis(self):
+        decision = decide_next_step({"has_strategy": True, "has_analysis": False})
+        assert "Strategy without analysis" in decision.reasoning
+
+    def test_stuck_analyst_loop_finishes(self):
+        decision = decide_next_step(
+            {
+                "has_analysis": False,
+                "supervisor_routings": ["Data_Analyst", "Data_Analyst"],
+            }
+        )
+        assert "infinite loop" in decision.reasoning
+
+    def test_stuck_strategist_loop_finishes(self):
+        decision = decide_next_step(
+            {
+                "has_analysis": True,
+                "has_strategy": False,
+                "supervisor_routings": ["Business_Strategist", "Business_Strategist"],
+            }
+        )
+        assert decision.next_agent == "FINISH"
+
+    def test_repeated_finish_is_not_a_stuck_worker(self):
+        decision = decide_next_step(
+            {
+                "has_analysis": False,
+                "supervisor_routings": ["FINISH", "FINISH"],
+            }
+        )
+        assert decision.next_agent == "Data_Analyst"
+
+    def test_unrelated_repeat_does_not_stop_routing(self):
+        decision = decide_next_step(
+            {
+                "has_analysis": False,
+                "supervisor_routings": ["Other", "Other"],
+            }
+        )
+        assert decision.next_agent == "Data_Analyst"
+
+    def test_approve_execution_blocks_errors_and_low_confidence(self):
+        assert approve_execution({"error_count": 2}) is False
+        assert approve_execution({"last_error": "x", "confidence_score": 0.2}) is False
+        assert approve_execution({"last_error": "x", "confidence_score": 0.9}) is True
+        assert approve_execution({}) is True
 
 
 class TestFallbackPolicy:

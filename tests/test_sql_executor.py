@@ -57,6 +57,17 @@ def test_limit_clamped_to_max(executor):
     assert effective == 10000
 
 
+def test_reparse_failure_keeps_the_statement_and_the_default_limit(executor, monkeypatch):
+    def _boom(*args, **kwargs):
+        raise ValueError("unparseable")
+
+    monkeypatch.setattr("sql_agent.executor.sqlglot.parse_one", _boom)
+    sql = "SELECT region_name FROM regions"
+    rewritten, effective = executor.enforce_limit(sql)
+    assert rewritten == sql
+    assert effective == 1000
+
+
 def test_pre_validation_blocks_invalid_sql(db_path):
     reg = get_demo_schema_registry()
     ex = ReadOnlyQueryExecutor(db_path, registry=reg)

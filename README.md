@@ -10,7 +10,7 @@ A production-minded **multi-agent system** where three specialized AI agents —
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688.svg?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/Agentic_AI-LangGraph-FF6F00.svg)
 ![OpenAI](https://img.shields.io/badge/LLM-GPT--4o-412991.svg?logo=openai&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-172_passing-2EA043.svg)
+![Tests](https://img.shields.io/badge/tests-196_passing-2EA043.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 
 </div>
@@ -140,7 +140,7 @@ What makes it stand out as a portfolio piece:
 - **Defense in depth** — a heuristic input guard on both flows, a Python AST on generated analysis code, a SQL AST on `/analyze-sql`. They are not one stack on every request.
 - **Routing in code** — `core/decision_engine.py` chooses the next agent on `/run`. `sql_agent/decision_engine.py` chooses the next SQL stage on `/analyze-sql`. The model does not name either edge.
 - **Structured, schema-validated outputs** — strategy recommendations are Pydantic models; routing uses explicit state signals (`has_analysis`, `has_strategy`, `confidence_score`).
-- **Real engineering rigor** — 172 passing tests, graceful error handling, streaming API, and an honest [compliance gap analysis](#-compliance-gdpr--eu-ai-act--nis2) for GDPR, the EU AI Act, and NIS2.
+- **Real engineering rigor** — 196 passing tests, graceful error handling, streaming API, and an honest [compliance gap analysis](#-compliance-gdpr--eu-ai-act--nis2) for GDPR, the EU AI Act, and NIS2.
 
 ---
 
@@ -247,7 +247,7 @@ Optional: `SupervisorAgent(use_llm_assessment=True)` lets the LLM emit **signals
 | API | [FastAPI](https://fastapi.tiangolo.com/) with NDJSON streaming |
 | Data | pandas + openpyxl (mock Excel workbook with 5 sheets) |
 | Validation | Pydantic v2 |
-| Tests | pytest (172 tests) |
+| Tests | pytest (196 tests) |
 
 ---
 
@@ -711,7 +711,7 @@ Enterprise-Data-Analyst-Agent/
 │   ├── example_usage.py
 │   └── mock_business_data.xlsx # 5 sheets: Revenue, Sales, ROI, Regional, Summary
 ├── static/                     # Web UI (index.html, app.js, style.css)
-├── tests/                      # 172 tests
+├── tests/                      # 196 tests
 ├── docs/                       # Full project documentation
 │   ├── DOCUMENTACION.md        # Extensive guide (Spanish)
 │   ├── README.md               # Documentation index

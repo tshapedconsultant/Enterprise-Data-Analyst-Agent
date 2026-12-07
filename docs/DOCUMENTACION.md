@@ -70,7 +70,7 @@ Un único prompt monolítico no cumple estos requisitos. Este proyecto separa **
 | Base de datos demo | SQLite (solo lectura) |
 | Observabilidad | LangSmith (opcional) |
 | Validación de código | AST Python (allowlist) |
-| Tests | pytest (172+ casos) |
+| Tests | pytest (196 casos) |
 
 ---
 
@@ -704,7 +704,7 @@ pytest tests/ --ignore=tests/test_workflow.py --ignore=tests/test_agents.py --ig
 | `test_workflow.py` | LangGraph (requiere langchain) |
 | `test_api.py` | Endpoints HTTP |
 
-**~172 tests** en entorno completo; **~141** determinísticos sin dependencia LLM.
+**196 tests** en entorno completo; **~141** determinísticos sin dependencia LLM.
 
 ### 12.3 Calidad de código
 
