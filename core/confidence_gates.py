@@ -1,17 +1,10 @@
 """
-Three separate checks. They are not substitutes for each other.
+``passes_execution_gate`` is the only permission to start a worker.
 
-``should_trust_output`` compares a confidence number with a minimum. It does
-not choose an agent and it does not authorize a worker.
-
-``passes_execution_gate`` is the workflow gate. ``SupervisorAgent.decide``
-calls it after fallback and after routing, and only when the next step would
-be a worker. It refuses a worker error, confidence below the trust minimum,
-or any uncertainty flag.
-
-Fallback clarification is ``apply_fallback`` in ``fallback_policy``. Repeated
-errors are ``approve_execution`` in ``decision_engine``. Neither function is
-this gate, and this gate does not call them.
+``should_trust_output`` compares a confidence number with a minimum. The gate
+uses that comparison, and also refuses a worker error or any uncertainty flag.
+``approve_execution`` returns this same answer. LangGraph calls the gate from
+``route_after_supervisor`` before it enters a worker node.
 """
 
 from __future__ import annotations

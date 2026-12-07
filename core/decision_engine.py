@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Mapping, Any, Optional
 
 from config import MAX_ITERATIONS_DEFAULT, VALID_AGENTS
+from core.confidence_gates import passes_execution_gate
 
 
 @dataclass(frozen=True)
@@ -92,19 +93,13 @@ def decide_next_step(
 
 
 def approve_execution(state: Mapping[str, Any]) -> bool:
-    """Error-count helper. The supervisor does not call this.
+    """Whether a worker may start. Same answer as ``passes_execution_gate``.
 
-    An empty mapping returns True because ``error_count`` defaults to 0 and
-    ``last_error`` is absent. That result is not permission to run a worker.
-    ``SupervisorAgent.decide`` uses ``passes_execution_gate`` for that
-    decision. ``apply_fallback`` is the clarification check and is separate
-    from both.
+    An empty mapping is refused, because confidence is missing. Repeated
+    errors still end the route in ``decide_next_step``; they do not form a
+    second permission.
     """
-    if int(state.get("error_count", 0)) >= 2:
-        return False
-    if state.get("last_error") and float(state.get("confidence_score", 1.0)) < 0.5:
-        return False
-    return True
+    return passes_execution_gate(state)
 
 
 def _detect_stuck_loop(

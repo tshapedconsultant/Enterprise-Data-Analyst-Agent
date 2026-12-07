@@ -141,11 +141,13 @@ class TestDecisionEngine:
         )
         assert decision.next_agent == "Data_Analyst"
 
-    def test_approve_execution_blocks_errors_and_low_confidence(self):
-        assert approve_execution({"error_count": 2}) is False
-        assert approve_execution({"last_error": "x", "confidence_score": 0.2}) is False
-        assert approve_execution({"last_error": "x", "confidence_score": 0.9}) is True
-        assert approve_execution({}) is True
+    def test_approve_execution_is_the_execution_gate(self):
+        assert approve_execution({}) is False
+        assert approve_execution({}) is passes_execution_gate({})
+        assert approve_execution({"confidence_score": 0.91}) is True
+        assert approve_execution({"confidence_score": 0.91, "last_error": "worker failed"}) is False
+        assert approve_execution({"confidence_score": 0.2}) is False
+        assert approve_execution({"confidence_score": 0.95, "uncertainty_flags": ["thin evidence"]}) is False
 
 
 class TestFallbackPolicy:

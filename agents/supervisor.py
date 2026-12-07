@@ -160,9 +160,8 @@ Do NOT choose the next agent — routing is handled by a separate rules engine."
             ):
                 return "FINISH", "Strategy already completed. Task is finished."
 
-            # Fallback already ran. approve_execution is not consulted here.
-            # This gate is what stops the graph in workflow/team.py from
-            # starting the next worker.
+            # Same function the LangGraph edge uses. Naming a worker here
+            # still does not start it: route_after_supervisor checks again.
             if next_agent != "FINISH" and not passes_execution_gate(working):
                 return (
                     "FINISH",

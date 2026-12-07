@@ -6,13 +6,14 @@ supervisor-worker pattern using LangGraph.
 """
 
 import logging
-from typing import Generator, Optional
+from typing import Any, Generator, Mapping, Optional
 from datetime import datetime, timezone
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import BaseMessage, AIMessage
 from langchain_core.runnables import RunnableLambda
 from langgraph.graph import StateGraph, END
 
+from core.confidence_gates import passes_execution_gate
 from core.state import AgentState, create_initial_state, merge_partial_state
 from core.state_signals import refresh_control_signals
 from agents import DataAnalystAgent, BusinessStrategistAgent, SupervisorAgent
@@ -26,6 +27,20 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def route_after_supervisor(state: Mapping[str, Any]) -> str:
+    """LangGraph calls this before it enters a worker node.
+
+    ``passes_execution_gate`` is the only permission to start that node.
+    A worker name in ``next_agent`` is not enough.
+    """
+    requested = state.get("next_agent") or "FINISH"
+    if requested not in ("Data_Analyst", "Business_Strategist"):
+        return "FINISH"
+    if not passes_execution_gate(state):
+        return "FINISH"
+    return requested
 
 
 class EnterpriseDataTeam:
@@ -125,11 +140,11 @@ class EnterpriseDataTeam:
         graph.add_edge("Data_Analyst", "supervisor")
         graph.add_edge("Business_Strategist", "supervisor")
         
-        # Supervisor.decide applies passes_execution_gate before it names a
-        # worker. This edge only follows that decision.
+        # This function, not the stored next_agent string, decides whether
+        # LangGraph is allowed to enter a worker.
         graph.add_conditional_edges(
             "supervisor",
-            lambda state: state.get("next_agent", "FINISH"),
+            route_after_supervisor,
             {
                 "Data_Analyst": "Data_Analyst",
                 "Business_Strategist": "Business_Strategist",
@@ -300,7 +315,6 @@ class EnterpriseDataTeam:
             "next_agent": next_agent,
             "reasoning": reasoning,
             "messages": state["messages"] + [supervisor_msg],
-            "last_error": None,
             "last_agent": "Supervisor",
             **signals,
         }
