@@ -866,7 +866,7 @@ El README principal incluye un análisis de brechas para **GDPR**, **EU AI Act**
 
 ## Apéndice B — Contacto y licencia
 
-- **Licencia**: GPL-3.0 (ver `LICENSE`)
+- **Licencia**: Apache-2.0 (ver `LICENSE`)
 - **Autor / mantenedor**: ver repositorio GitHub
 
 ---

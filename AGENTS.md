@@ -62,12 +62,24 @@ python main.py
 - Generated Python runs only after the AST allowlist. Do not add `exec` of an unparsed string.
 - SQL execution stays on the read-only executor.
 
+## Evaluation harness
+
+Before finishing a change that touches SQL safety, the input guard, or the Python AST allowlist, run both:
+
+```bash
+python -m pytest tests/ -q --tb=short
+python evals/run_evals.py
+```
+
+Do not weaken `sql_agent/safety.py` or the AST allowlist with a prompt-only workaround. Do not commit secrets. Do not write a score in the README that `python evals/run_evals.py` did not print.
+
 ## Validation before accepting generated code
 
 1. `python -m pytest tests/ -q --tb=short` passes with tracing off and no live provider.
-2. A routing change updates `tests/test_decision_engine.py`.
-3. A SQL safety change updates `tests/test_sql_safety.py` or `tests/test_sql_executor.py`.
-4. README claims match `main`. Do not document authentication or rate limits until those modules are on this branch.
+2. `python evals/run_evals.py` exits 0 when a guardrail changes.
+3. A routing change updates `tests/test_decision_engine.py`.
+4. A SQL safety change updates `tests/test_sql_safety.py` or `tests/test_sql_executor.py`.
+5. README claims match `main`. Do not document authentication or rate limits until those modules are on this branch.
 
 ## Known limits
 
