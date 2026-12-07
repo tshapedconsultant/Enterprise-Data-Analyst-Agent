@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from core.decision_engine import approve_execution, decide_next_step, normalize_agent
 from core.fallback_policy import ASK_FOR_CLARIFICATION, apply_fallback
-from core.confidence_gates import should_trust_output
+from core.confidence_gates import passes_execution_gate, should_trust_output
 from core.state import create_initial_state
 from core.state_signals import refresh_control_signals
 
@@ -36,7 +36,18 @@ from sql_agent.decision_engine import (
 class TestConfidenceGates:
     def test_should_trust_output(self):
         assert should_trust_output(0.85)
+        assert should_trust_output(0.7)
         assert not should_trust_output(0.4)
+        assert should_trust_output(0.6, minimum=0.5)
+        assert not should_trust_output(0.6)
+
+    def test_execution_gate_requires_trust_and_clean_signals(self):
+        trusted = {"confidence_score": 0.91}
+        assert passes_execution_gate(trusted) is True
+        assert passes_execution_gate({"confidence_score": 0.91, "last_error": "worker failed"}) is False
+        assert passes_execution_gate({"confidence_score": 0.2}) is False
+        assert passes_execution_gate({}) is False
+        assert passes_execution_gate({"confidence_score": 0.95, "uncertainty_flags": ["thin evidence"]}) is False
 
 
 class TestDecisionEngine:
