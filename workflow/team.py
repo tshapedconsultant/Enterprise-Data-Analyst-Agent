@@ -6,14 +6,14 @@ supervisor-worker pattern using LangGraph.
 """
 
 import logging
-from typing import Any, Generator, Mapping, Optional
+from typing import Generator, Optional
 from datetime import datetime, timezone
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import BaseMessage, AIMessage
 from langchain_core.runnables import RunnableLambda
 from langgraph.graph import StateGraph, END
 
-from core.confidence_gates import passes_execution_gate
+from core.decision_engine import route_after_supervisor
 from core.state import AgentState, create_initial_state, merge_partial_state
 from core.state_signals import refresh_control_signals
 from agents import DataAnalystAgent, BusinessStrategistAgent, SupervisorAgent
@@ -27,20 +27,6 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def route_after_supervisor(state: Mapping[str, Any]) -> str:
-    """LangGraph calls this before it enters a worker node.
-
-    ``passes_execution_gate`` is the only permission to start that node.
-    A worker name in ``next_agent`` is not enough.
-    """
-    requested = state.get("next_agent") or "FINISH"
-    if requested not in ("Data_Analyst", "Business_Strategist"):
-        return "FINISH"
-    if not passes_execution_gate(state):
-        return "FINISH"
-    return requested
 
 
 class EnterpriseDataTeam:

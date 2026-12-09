@@ -207,7 +207,7 @@ flowchart TD
 
 | Agent | Role | What it does |
 | --- | --- | --- |
-| **Supervisor** | Orchestrator | Runs `refresh_control_signals` → `apply_fallback` → `decide_next_step`. Emits routing metadata for the stream; **no LLM routing** by default. |
+| **Supervisor** | Orchestrator | `apply_fallback` → `decide_next_step` → `passes_execution_gate`. The graph edge is `route_after_supervisor()` (a second authorization check). **No LLM routing** by default. |
 | **Data Analyst** | Analyst | Always calls the `execute_python_analysis` tool, preserves the `ANALYSIS:` prefix, and surfaces structured `DATA:` for downstream use. |
 | **Business Strategist** | Strategist | Consumes the analysis and emits a **schema-validated** set of exactly 3 actions, each with a 1–10 priority rating and rationale, plus a summary. |
 
@@ -217,6 +217,7 @@ flowchart TD
 - **Completion detection** — once both `ANALYSIS:` and `STRATEGY:` exist, the workflow finishes.
 - **Repetition guard** — if the same worker is routed to repeatedly without producing output, the decision engine forces `FINISH`.
 - **Overwrite message channel** — every node returns the full conversation, and the state channel uses overwrite semantics (no reducer), so message history accumulates exactly once per step.
+- **Second authorization on the edge** — `route_after_supervisor()` does not dispatch from `state["next_agent"]` alone. It re-runs `passes_execution_gate()` immediately before a worker.
 
 ### Routing in code
 
@@ -225,13 +226,22 @@ Flow A is routed from `core/`. Flow B is routed from `sql_agent/decision_engine.
 | Module | Role |
 | --- | --- |
 | `core/state_signals.py` | Scans messages for `ANALYSIS:` / `STRATEGY:`; sets `has_analysis`, `confidence_score`, `error_count` |
-| `core/decision_engine.py` | `decide_next_step()` — Analyst → Strategist → FINISH |
-| `core/fallback_policy.py` | Low confidence → ask for clarification; SQL/schema fallbacks |
-| `core/confidence_gates.py` | `should_trust_output()` (threshold 0.7) |
+| `core/decision_engine.py` | `decide_next_step()` chooses the node. `route_after_supervisor()` is the LangGraph edge (second authorization). |
+| `core/fallback_policy.py` | Recovery only (clarification, SQL/schema). Does not pick the worker. |
+| `core/confidence_gates.py` | `should_trust_output()` (0.7) and `passes_execution_gate()` (may a worker run now?) |
 | `sql_agent/decision_engine.py` | SQL retry / fail-safe edges (no LLM) |
 
+These three controls are not interchangeable:
+
+1. `apply_fallback()` — recover or clarify.
+2. `decide_next_step()` — which node is next, by rules.
+3. `passes_execution_gate()` — whether dispatch is authorized (`last_error`, confidence, `uncertainty_flags`).
+
 ```text
-Flow A: analyst and strategist → state signals → core/decision_engine.py → edge
+Flow A: Supervisor.decide()
+        → apply_fallback → decide_next_step → passes_execution_gate
+        → next_agent → route_after_supervisor() → second authorization
+        → worker or FINISH
 Flow B: plan / SQL / insight → validation state → sql_agent/decision_engine.py → edge
 ```
 
@@ -686,9 +696,9 @@ Enterprise-Data-Analyst-Agent/
 ├── core/
 │   ├── state.py                # AgentState + control signals
 │   ├── state_signals.py        # refresh_control_signals (no LLM)
-│   ├── decision_engine.py      # decide_next_step (routing rules)
-│   ├── fallback_policy.py      # apply_fallback
-│   └── confidence_gates.py     # should_trust_output
+│   ├── decision_engine.py      # decide_next_step + route_after_supervisor
+│   ├── fallback_policy.py      # apply_fallback (recovery, not routing)
+│   └── confidence_gates.py     # should_trust_output + passes_execution_gate
 ├── tools/
 │   ├── analysis_tools.py       # execute_python_analysis (+ Excel) & chart config
 │   └── security.py             # AST allowlist sandbox (check_code_safety)

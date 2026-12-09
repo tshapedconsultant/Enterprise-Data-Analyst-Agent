@@ -293,21 +293,29 @@ El routing del flujo `/run` **no depende del LLM**. Los modelos generan contenid
 ```text
 Worker (LLM) → mensajes + refresh_control_signals()
                       ↓
-              apply_fallback()  ──► ASK_FOR_CLARIFICATION → FINISH
+              apply_fallback()       ──► ASK_FOR_CLARIFICATION → FINISH
                       ↓
-              decide_next_step() ──► Data_Analyst | Business_Strategist | FINISH
+              decide_next_step()     ──► candidato (Analyst | Strategist | FINISH)
                       ↓
-              Arista LangGraph (state["next_agent"])
+              passes_execution_gate() ── 1.ª autorización
+                      ↓
+              state["next_agent"]
+                      ↓
+              route_after_supervisor() ── 2.ª autorización (VALID_AGENTS + gate)
+                      ↓
+              worker  o  FINISH
 ```
+
+`apply_fallback()`, `decide_next_step()` y `passes_execution_gate()` son controles distintos: recuperación, elección de nodo, y permiso de despacho. La arista no usa `state["next_agent"]` a ciegas.
 
 #### 4.7.2 Módulos
 
 | Módulo | Función principal |
 | --- | --- |
 | `core/state_signals.py` | `refresh_control_signals()` — escanea `ANALYSIS:` / `STRATEGY:` |
-| `core/decision_engine.py` | `decide_next_step()` — reglas de routing |
-| `core/fallback_policy.py` | `apply_fallback()` — clarificación si confianza &lt; 0.5 |
-| `core/confidence_gates.py` | `should_trust_output()` — umbral 0.7 |
+| `core/decision_engine.py` | `decide_next_step()` + `route_after_supervisor()` (arista) |
+| `core/fallback_policy.py` | `apply_fallback()` — clarificación si confianza &lt; 0.5; no elige worker |
+| `core/confidence_gates.py` | `should_trust_output()` (0.7) y `passes_execution_gate()` |
 | `agents/supervisor.py` | Orquesta señales + motor (sin `RouteResponse.next` por defecto) |
 
 #### 4.7.3 Reglas de routing (orden)

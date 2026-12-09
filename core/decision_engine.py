@@ -142,3 +142,20 @@ def normalize_agent(name: str) -> str:
     if normalized not in VALID_AGENTS:
         return "FINISH"
     return normalized
+
+
+def route_after_supervisor(state: Mapping[str, Any]) -> str:
+    """LangGraph conditional edge: second authorization before a worker.
+
+    ``next_agent`` in state is not enough. This re-checks ``VALID_AGENTS``
+    and ``passes_execution_gate`` immediately before dispatch.
+    """
+    raw = state.get("next_agent")
+    if not raw:
+        return "FINISH"
+    destination = normalize_agent(str(raw))
+    if destination == "FINISH":
+        return "FINISH"
+    if not passes_execution_gate(state):
+        return "FINISH"
+    return destination

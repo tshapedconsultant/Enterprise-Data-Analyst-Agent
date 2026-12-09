@@ -43,7 +43,11 @@ Usuario
 │ decision_engine     │  decide_next_step() → Data_Analyst | … | FINISH
 └──────────┬──────────┘
            ▼
-     LangGraph edge
+passes_execution_gate
+           ▼
+route_after_supervisor (2.ª autorización)
+           ▼
+     worker o FINISH
 ```
 
 ### 2.1 Pipeline SQL (mismo patrón)
@@ -61,9 +65,9 @@ Determinista: validate → execute → decision_engine (reintentos / finalize_er
 | --- | --- |
 | `state.py` | `AgentState` con señales de control explícitas |
 | `state_signals.py` | `refresh_control_signals()` — deriva booleanos y confianza del historial |
-| `decision_engine.py` | `decide_next_step()` — routing del workflow `/run` |
-| `fallback_policy.py` | `apply_fallback()` — acciones cuando la confianza es baja o hay conflictos |
-| `confidence_gates.py` | `should_trust_output()` — umbral 0.7 por defecto |
+| `decision_engine.py` | `decide_next_step()` elige el siguiente nodo; `route_after_supervisor()` es la arista LangGraph (segunda autorización) |
+| `fallback_policy.py` | `apply_fallback()` — acciones de recuperación (`ASK_FOR_CLARIFICATION`, SQL/schema). No elige el worker. |
+| `confidence_gates.py` | `should_trust_output()` (umbral 0.7) y `passes_execution_gate()` (autoriza o no el despacho a un worker) |
 
 ### 3.1 SQL (`sql_agent/decision_engine.py`)
 
@@ -125,17 +129,30 @@ Orden de evaluación (primera coincidencia gana):
 
 ## 7. Supervisor (`agents/supervisor.py`)
 
-Flujo de `SupervisorAgent.decide()`:
+Flujo de `SupervisorAgent.decide()` y de la arista:
 
-```python
-signals = refresh_control_signals(state)
-# Opcional: use_llm_assessment=True → solo actualiza confidence/flags, NO routing
-fallback = apply_fallback(state)
-if fallback == ASK_FOR_CLARIFICATION:
-    return "FINISH", "… aclare su pregunta …"
-decision = decide_next_step(state, max_iterations=…)
-return decision.next_agent, decision.reasoning
+```text
+refresh_control_signals()
+apply_fallback()               # recuperación / clarificación; no elige worker
+decide_next_step()             # reglas de routing → candidato next_agent
+passes_execution_gate()        # 1.ª autorización antes de escribir next_agent
+        ↓
+state["next_agent"]
+        ↓
+route_after_supervisor()       # arista LangGraph: 2.ª autorización
+        ↓
+worker  o  FINISH
 ```
+
+Son **tres controles distintos**:
+
+| Control | Pregunta que responde |
+| --- | --- |
+| `apply_fallback()` | ¿Hay que recuperar (aclarar, reset SQL) en lugar de seguir? |
+| `decide_next_step()` | Si se sigue, ¿cuál es el siguiente nodo según reglas? |
+| `passes_execution_gate()` | ¿Está autorizado despachar un worker ahora? (`last_error`, confianza ≥ 0.7, sin `uncertainty_flags`) |
+
+`route_after_supervisor()` **no** lee `state["next_agent"]` a ciegas. Vuelve a comprobar `VALID_AGENTS` y `passes_execution_gate()` justo antes de entrar al worker. Un `next_agent` obsoleto o no autorizado termina en **FINISH**.
 
 - **`use_llm_assessment=False`** (default): cero llamadas LLM en el supervisor.
 - El LLM **nunca** devuelve `next: Data_Analyst`; eso quedó obsoleto (`RouteResponse` solo para tests legacy).
@@ -145,9 +162,13 @@ return decision.next_agent, decision.reasoning
 ## 8. Integración LangGraph (`workflow/team.py`)
 
 ```text
-Worker node → actualiza messages + refresh_control_signals en partial state
-Supervisor node → supervisor.decide() → next_agent + reasoning + signals
-Conditional edge → state["next_agent"]
+Worker node → messages + refresh_control_signals
+Supervisor node → supervisor.decide()
+                 apply_fallback → decide_next_step → passes_execution_gate
+                 escribe next_agent + reasoning + signals
+Conditional edge → route_after_supervisor(state)
+                 (VALID_AGENTS + passes_execution_gate otra vez)
+                 → Data_Analyst | Business_Strategist | END
 ```
 
 Los workers refrescan señales **después** de añadir sus mensajes al estado.
@@ -158,8 +179,8 @@ Los workers refrescan señales **después** de añadir sus mensajes al estado.
 
 | Constante | Valor | Uso |
 | --- | --- | --- |
-| `MIN_TRUST_CONFIDENCE` | `0.7` | `should_trust_output()` |
-| `CLARIFICATION_THRESHOLD` | `0.5` | Dispara `ASK_FOR_CLARIFICATION` |
+| `MIN_TRUST_CONFIDENCE` | `0.7` | `should_trust_output()` y `passes_execution_gate()` |
+| `CLARIFICATION_THRESHOLD` | `0.5` | `apply_fallback()` → `ASK_FOR_CLARIFICATION` |
 
 Cálculo heurístico en `state_signals` (sin LLM):
 

@@ -5,7 +5,12 @@ Tests for deterministic routing (core + sql_agent decision engines).
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from core.decision_engine import approve_execution, decide_next_step, normalize_agent
+from core.decision_engine import (
+    approve_execution,
+    decide_next_step,
+    normalize_agent,
+    route_after_supervisor,
+)
 from core.fallback_policy import ASK_FOR_CLARIFICATION, apply_fallback
 from core.confidence_gates import passes_execution_gate, should_trust_output
 from core.state import create_initial_state
@@ -48,6 +53,16 @@ class TestConfidenceGates:
         assert passes_execution_gate({"confidence_score": 0.2}) is False
         assert passes_execution_gate({}) is False
         assert passes_execution_gate({"confidence_score": 0.95, "uncertainty_flags": ["thin evidence"]}) is False
+
+    def test_passes_execution_gate(self):
+        state = create_initial_state("Analyze revenue")
+        assert passes_execution_gate(state)
+        blocked = {**state, "last_error": "boom"}
+        assert not passes_execution_gate(blocked)
+        uncertain = {**state, "uncertainty_flags": ["llm_needs_repair"]}
+        assert not passes_execution_gate(uncertain)
+        low = {**state, "confidence_score": 0.4}
+        assert not passes_execution_gate(low)
 
 
 class TestDecisionEngine:
@@ -162,6 +177,25 @@ class TestFallbackPolicy:
         state["confidence_score"] = 0.9
         state["has_analysis"] = False
         assert apply_fallback(state) is None
+
+
+class TestRouteAfterSupervisor:
+    def test_dispatches_when_authorized(self):
+        state = create_initial_state("Analyze revenue")
+        state["next_agent"] = "Data_Analyst"
+        assert route_after_supervisor(state) == "Data_Analyst"
+
+    def test_second_authorization_blocks_stale_next_agent(self):
+        state = create_initial_state("Analyze revenue")
+        state["next_agent"] = "Data_Analyst"
+        state["last_error"] = "tool failed"
+        assert route_after_supervisor(state) == "FINISH"
+
+    def test_invalid_or_missing_destination_finishes(self):
+        state = create_initial_state("Analyze revenue")
+        assert route_after_supervisor(state) == "FINISH"
+        state["next_agent"] = "not_an_agent"
+        assert route_after_supervisor(state) == "FINISH"
 
 
 class TestSupervisorDecide:
