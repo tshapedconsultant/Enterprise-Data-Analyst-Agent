@@ -18,6 +18,7 @@ CRITICAL = {
     "sql_agent/executor.py": 90.0,
     "sql_agent/decision_engine.py": 90.0,
     "core/decision_engine.py": 90.0,
+    "core/confidence_gates.py": 90.0,
     "tools/security.py": 90.0,
 }
 

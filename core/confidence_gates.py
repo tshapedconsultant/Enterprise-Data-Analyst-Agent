@@ -1,8 +1,10 @@
 """
-Confidence thresholds for trusting LLM-produced signals.
+``passes_execution_gate`` is the only permission to start a worker.
 
-Routing and execution approval use deterministic rules; confidence gates
-decide whether optional LLM assessments may influence fallback behavior.
+``should_trust_output`` compares a confidence number with a minimum. The gate
+uses that comparison, and also refuses a worker error or any uncertainty flag.
+``approve_execution`` returns this same answer. LangGraph calls the gate from
+``route_after_supervisor`` before it enters a worker node.
 """
 
 from __future__ import annotations

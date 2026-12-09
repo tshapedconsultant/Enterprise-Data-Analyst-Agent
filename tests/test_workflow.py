@@ -8,7 +8,7 @@ it orchestrates agents correctly and handles edge cases.
 import pytest
 from unittest.mock import Mock, MagicMock, patch
 from langchain_core.messages import HumanMessage, AIMessage
-from workflow.team import EnterpriseDataTeam
+from workflow.team import EnterpriseDataTeam, route_after_supervisor
 from core.state import create_initial_state
 
 
@@ -107,4 +107,58 @@ class TestEnterpriseDataTeam:
         
         # This is a complex test - just verify the method exists
         assert hasattr(team, "_supervisor_node")
+
+
+class TestExecutionGateOnTheGraph:
+    """The compiled graph, not only Supervisor.decide, refuses the worker."""
+
+    def test_route_refuses_each_gate_condition_on_its_own(self):
+        allowed = {"next_agent": "Data_Analyst", "confidence_score": 0.95}
+        assert route_after_supervisor(allowed) == "Data_Analyst"
+        assert route_after_supervisor({**allowed, "confidence_score": 0.2}) == "FINISH"
+        assert route_after_supervisor({**allowed, "uncertainty_flags": ["thin evidence"]}) == "FINISH"
+        assert route_after_supervisor({**allowed, "last_error": "worker failed"}) == "FINISH"
+
+    def test_langgraph_does_not_invoke_the_worker_when_the_gate_fails(self, mock_llm):
+        team = EnterpriseDataTeam(llm=mock_llm)
+        team.supervisor.decide = lambda state: ("Data_Analyst", "forced")
+        invoked = []
+        team.analyst_agent.invoke = lambda state: invoked.append("analyst") or [
+            AIMessage(content="ANALYSIS: should not run")
+        ]
+        team.strategist_agent.invoke = lambda state: invoked.append("strategist") or [
+            AIMessage(content="STRATEGY: should not run")
+        ]
+
+        uncertain = create_initial_state("Analyze revenue")
+        uncertain["needs_analysis"] = False
+        low_confidence = create_initial_state("Analyze revenue")
+        low_confidence["error_count"] = 1
+        failed = create_initial_state("Analyze revenue")
+        failed["messages"] = list(failed["messages"]) + [AIMessage(content="ANALYSIS: done")]
+        failed["last_error"] = "worker failed"
+
+        for state in (uncertain, low_confidence, failed):
+            invoked.clear()
+            visited = []
+            for step in team.workflow.stream(state):
+                visited.extend(step)
+            assert "Data_Analyst" not in visited
+            assert "Business_Strategist" not in visited
+            assert invoked == []
+
+    def test_langgraph_invokes_the_worker_when_the_gate_passes(self, mock_llm):
+        team = EnterpriseDataTeam(llm=mock_llm)
+        answers = iter([("Data_Analyst", "go"), ("FINISH", "done")])
+        team.supervisor.decide = lambda state: next(answers)
+        invoked = []
+        team.analyst_agent.invoke = lambda state: invoked.append("analyst") or [
+            AIMessage(content="ANALYSIS: revenue is up")
+        ]
+
+        visited = []
+        for step in team.workflow.stream(create_initial_state("Analyze revenue")):
+            visited.extend(step)
+        assert "Data_Analyst" in visited
+        assert invoked == ["analyst"]
 
