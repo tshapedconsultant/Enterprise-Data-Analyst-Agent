@@ -13,7 +13,7 @@ from langchain_core.messages import BaseMessage, AIMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.tools import BaseTool
 from core.state import AgentState
-from core.kill_switch import get_kill_switch
+from core.kill_switch import KillSwitchEngaged, call_provider
 from config import DEFAULT_MODEL, LLM_TEMPERATURE
 
 _MODEL_HALT = "ERROR: Kill switch engaged. Model call refused."
@@ -83,14 +83,15 @@ class WorkerAgent:
         return prompt | self.llm.bind_tools(self.tools)
 
     def _call_model(self, payload: dict):
-        """Invoke the model only when the kill switch is not engaged."""
-        if get_kill_switch().refuse_if_engaged("worker_llm"):
+        """Invoke the model only while this run's epoch is still current."""
+        try:
+            return call_provider("worker_llm", lambda: self.chain.invoke(payload))
+        except KillSwitchEngaged:
             logger.warning("Kill switch engaged. Worker model call refused.")
             return AIMessage(
                 content=_MODEL_HALT,
                 additional_kwargs={"kill_switch": True},
             )
-        return self.chain.invoke(payload)
     
     def invoke(self, state: AgentState) -> list[BaseMessage]:
         """

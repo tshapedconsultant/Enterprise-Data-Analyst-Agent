@@ -1,10 +1,12 @@
 """Tests for the read-only query executor (sql_agent.executor)."""
 
 import os
+import sqlite3
 import tempfile
 
 import pytest
 
+from core.kill_switch import get_kill_switch, reset_kill_switch
 from sql_agent.database import build_demo_database, get_demo_schema_registry
 from sql_agent.executor import QueryExecutionError, ReadOnlyQueryExecutor
 
@@ -90,3 +92,87 @@ def test_to_records(executor):
     records = result.to_records()
     assert isinstance(records, list)
     assert set(records[0].keys()) == {"region_id", "region_name"}
+
+
+def test_non_numeric_limit_uses_the_default(executor):
+    sql, effective = executor.enforce_limit(
+        "SELECT region_name FROM regions LIMIT (SELECT 1)"
+    )
+    assert effective == 1000
+    assert "LIMIT 1000" in sql
+
+
+def test_database_open_failure_is_a_query_error(db_path):
+    executor = ReadOnlyQueryExecutor(db_path)
+
+    def _boom():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    executor._connect = _boom
+    with pytest.raises(QueryExecutionError, match="Could not open database"):
+        executor.execute("SELECT region_name FROM regions")
+
+
+def test_epoch_advance_before_the_statement_terminates_it(db_path):
+    reset_kill_switch()
+    executor = ReadOnlyQueryExecutor(db_path)
+    real_connect = executor._connect
+
+    def _connect():
+        get_kill_switch().engage(principal="emergency", reason="halt")
+        return real_connect()
+
+    executor._connect = _connect
+    try:
+        with pytest.raises(QueryExecutionError, match="execution terminated"):
+            executor.execute("SELECT region_name FROM regions")
+    finally:
+        reset_kill_switch()
+
+
+def test_result_is_discarded_when_the_epoch_advances_after_fetch(db_path):
+    reset_kill_switch()
+    executor = ReadOnlyQueryExecutor(db_path)
+
+    class _Cursor:
+        def __init__(self, cursor):
+            self._cursor = cursor
+            self.description = cursor.description
+
+        def fetchall(self):
+            rows = self._cursor.fetchall()
+            get_kill_switch().engage(principal="emergency", reason="halt")
+            get_kill_switch().release(principal="recovery", reason="clear")
+            return rows
+
+    class _Conn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql):
+            return _Cursor(self._conn.execute(sql))
+
+        def interrupt(self):
+            self._conn.interrupt()
+
+        def close(self):
+            self._conn.close()
+
+    real_connect = executor._connect
+    executor._connect = lambda: _Conn(real_connect())
+    try:
+        with pytest.raises(QueryExecutionError, match="result discarded"):
+            executor.execute("SELECT region_name FROM regions")
+    finally:
+        reset_kill_switch()
+
+
+def test_statement_timeout_interrupts_the_connection(db_path):
+    executor = ReadOnlyQueryExecutor(db_path, timeout_seconds=0.2)
+    sql = (
+        "WITH RECURSIVE c(x) AS ("
+        "SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 8000000"
+        ") SELECT SUM(x) FROM c"
+    )
+    with pytest.raises(QueryExecutionError, match="timeout"):
+        executor.execute(sql)

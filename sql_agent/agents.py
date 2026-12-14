@@ -25,7 +25,7 @@ from typing import Any, Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from config import DEFAULT_MODEL, LLM_TEMPERATURE
-from core.kill_switch import get_kill_switch
+from core.kill_switch import call_provider
 from sql_agent.state import GeneratedSQL, QueryPlan
 
 logger = logging.getLogger(__name__)
@@ -102,8 +102,7 @@ class PlannerAgent:
                 )
             ),
         ]
-        get_kill_switch().refuse_or_raise("sql_planner")
-        return self.chain.invoke(messages)
+        return call_provider("sql_planner", lambda: self.chain.invoke(messages))
 
 
 class SQLGeneratorAgent:
@@ -137,8 +136,7 @@ class SQLGeneratorAgent:
             SystemMessage(content=_GENERATOR_SYSTEM),
             HumanMessage(content=content),
         ]
-        get_kill_switch().refuse_or_raise("sql_generator")
-        return self.chain.invoke(messages)
+        return call_provider("sql_generator", lambda: self.chain.invoke(messages))
 
 
 class SynthesizerAgent:
@@ -174,6 +172,5 @@ class SynthesizerAgent:
             SystemMessage(content=_SYNTHESIZER_SYSTEM),
             HumanMessage(content=content),
         ]
-        get_kill_switch().refuse_or_raise("sql_synthesizer")
-        response = self.llm.invoke(messages)
+        response = call_provider("sql_synthesizer", lambda: self.llm.invoke(messages))
         return getattr(response, "content", str(response))

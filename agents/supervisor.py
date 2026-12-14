@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from config import DEFAULT_MODEL, LLM_TEMPERATURE, VALID_AGENTS
 from core.confidence_gates import passes_execution_gate, should_trust_output
-from core.kill_switch import get_kill_switch
+from core.kill_switch import KillSwitchEngaged, call_provider, get_kill_switch
 from core.decision_engine import RoutingDecision, decide_next_step, normalize_agent
 from core.fallback_policy import (
     ASK_FOR_CLARIFICATION,
@@ -132,10 +132,14 @@ Do NOT choose the next agent — routing is handled by a separate rules engine."
             working: AgentState = {**state, **partial}  # type: ignore[assignment]
 
             if self.use_llm_assessment and self._assessment_chain is not None:
-                if get_kill_switch().refuse_if_engaged("supervisor_llm"):
+                try:
+                    assessment = call_provider(
+                        "supervisor_llm",
+                        lambda: self._assessment_chain.invoke(working),
+                    )
+                except KillSwitchEngaged:
                     logger.warning("Kill switch engaged. Supervisor model call refused.")
                 else:
-                    assessment = self._assessment_chain.invoke(working)
                     working = {**working, **self._merge_assessment(working, assessment)}
 
             fallback_action = apply_fallback(working)
