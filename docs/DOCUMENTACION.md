@@ -119,6 +119,8 @@ El sistema implementa **tres capas independientes** en etapas distintas del fluj
 
 Cada capa **falla cerrado** (allowlist, no denylist incompleta).
 
+El interruptor de parada (`core/kill_switch.py`) es un control aparte, no una cuarta capa de esas tres. La ejecución guarda el epoch del inicio. Cada llamada posterior al modelo lo comprueba antes del proveedor y al volver la respuesta. Activar y luego liberar deja el epoch almacenado por delante del que se capturó al inicio, así que la etapa siguiente no arranca. El SQL en curso se interrumpe. Redis libera el bloqueo con un compare-and-delete del token del dueño. El registro es de solo adición. `audit_high_water` detecta una lista acortada; reescribir todo el estado también puede cambiar ese contador. No hay cadena de hashes.
+
 **Trazas:** redacción de secretos (`sanitize_for_trace`) y SQL como **huella** (`sql_fingerprint`), no texto completo. Modelo de amenazas: [SECURITY.md](SECURITY.md).
 
 ### 2.3 Principios de diseño

@@ -14,6 +14,7 @@ This document maps common audit findings to **what is implemented in this repo**
 | Prompt injection (NL) | Medium–High | `is_prompt_injection_attempt()` on `/analyze-sql` and at pipeline entry. | Add WAF / rate limits at the gateway. |
 | Schema leakage to LLM | Medium | Compressed `to_llm_format()`; after planning, generator receives **subset schema** (planned tables + FK neighbors only). | Column masking / RLS at the database. |
 | Retry cost explosion | Medium | `MAX_SQL_RETRIES` (default 2) caps regeneration; statement timeout + row `LIMIT`. | Monitor LangSmith cost and set quotas. |
+| Run continues after a halt is cleared | High | `bind_run_epoch()` stores the epoch at the start of the run. Later model calls check that epoch before the provider and after the response. Engage increments it; release does not roll it back. In-flight SQL is interrupted (`execution_terminated`). A Python result is discarded (`cooperative_abort`). A model call already sent is not aborted; the reply is dropped if the epoch moved. | Redis lock release is one Lua compare-and-delete of the owner token. A failed script leaves the lock to expire. The audit log is append-only and is not tamper-evident. |
 
 ## Execution pipeline (explicit)
 
@@ -29,6 +30,8 @@ NL question
   → Query Executor (re-validate + LIMIT + timeout + read-only connection)
   → Synthesizer (grounded on result rows only)
 ```
+
+The kill switch is a separate halt, not a fourth copy of the three checks above. The run keeps the epoch captured when it started, so engage and then release still stop a later model call. Redis releases its lock by comparing the owner token and deleting it in one operation. Sequence numbers are assigned under that lock. `audit_high_water` shows a shortened event list. Rewriting the whole state can also rewrite that counter. There is no hash chain.
 
 ## MCP / Azure
 
