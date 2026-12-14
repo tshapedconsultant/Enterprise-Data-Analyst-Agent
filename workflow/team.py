@@ -14,6 +14,7 @@ from langchain_core.runnables import RunnableLambda
 from langgraph.graph import StateGraph, END
 
 from core.decision_engine import route_after_supervisor
+from core.kill_switch import bind_run_epoch
 from core.state import AgentState, create_initial_state, merge_partial_state
 from core.state_signals import refresh_control_signals
 from agents import DataAnalystAgent, BusinessStrategistAgent, SupervisorAgent
@@ -347,6 +348,19 @@ class EnterpriseDataTeam:
             "data": f"Workflow started: {query}",
         }
         
+        try:
+            with bind_run_epoch():
+                yield from self._stream_steps(state, run_config)
+        except Exception as e:
+            logger.exception("Unexpected error during workflow streaming")
+            yield {
+                "type": "error",
+                "time": datetime.now(timezone.utc).isoformat(),
+                "error": f"Workflow runtime error: {str(e)}",
+            }
+
+    def _stream_steps(self, state, run_config):
+        """Yield workflow events while ``run_epoch`` stays bound."""
         try:
             # Stream workflow execution
             for step in self.workflow.stream(state, config=run_config):

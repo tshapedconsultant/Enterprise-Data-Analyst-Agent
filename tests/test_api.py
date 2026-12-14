@@ -129,3 +129,87 @@ class TestRunEndpoint:
         content_type = response.headers.get("content-type", "")
         assert "ndjson" in content_type.lower() or "stream" in content_type.lower()
 
+
+def test_run_returns_a_simulated_model_answer(client, monkeypatch):
+    """The HTTP stream carries a model answer from a stand-in provider."""
+    import json
+
+    from langchain_core.messages import AIMessage
+
+    from core.kill_switch import call_provider, reset_kill_switch
+
+    reset_kill_switch()
+    monkeypatch.setenv("OPENAI_API_KEY", "ci-placeholder-not-a-credential")
+
+    def invoke(self, state):
+        if self.name == "Data_Analyst":
+            text = call_provider("worker_llm", lambda: "ANALYSIS: revenue is 120")
+        else:
+            text = call_provider(
+                "worker_llm",
+                lambda: "STRATEGY: hold the 120 revenue base",
+            )
+        return [AIMessage(content=text)]
+
+    monkeypatch.setattr("agents.worker.WorkerAgent.invoke", invoke)
+    response = client.post("/run", json={"query": "Analyze revenue by region"})
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+    outputs = [event.get("output", "") for event in events if event.get("type") == "action"]
+    assert any("ANALYSIS: revenue is 120" in text for text in outputs)
+    assert any("STRATEGY: hold the 120 revenue base" in text for text in outputs)
+    assert events[-1]["type"] == "finish"
+    assert all(event.get("type") != "error" for event in events)
+
+
+def test_analyze_sql_returns_a_simulated_model_answer(client, tmp_path):
+    """A stand-in planner and synthesizer still execute real read-only SQL."""
+    from core.kill_switch import reset_kill_switch
+    from sql_agent.cache import InMemoryCache
+    from sql_agent.database import build_demo_database
+    from sql_agent.pipeline import SQLAnalyticsPipeline
+    from sql_agent.state import GeneratedSQL, QueryPlan
+
+    import api.routes as routes
+
+    reset_kill_switch()
+    db_path = str(tmp_path / "warehouse.db")
+    build_demo_database(db_path, force=True)
+
+    class Planner:
+        def plan(self, question, schema_text):
+            return QueryPlan(tables=["regions"], metrics=["region_name"], reasoning="list")
+
+    class Generator:
+        def generate(self, question, schema_text, plan, feedback=None, previous_sql=None):
+            return GeneratedSQL(
+                sql="SELECT region_name FROM regions ORDER BY region_id",
+                explanation="List regions.",
+            )
+
+    class Synthesizer:
+        def synthesize(self, question, columns, rows, truncated=False, max_rows=50):
+            names = ", ".join(row[0] for row in rows)
+            return f"Regions on file: {names}."
+
+    routes._sql_pipeline = SQLAnalyticsPipeline(
+        db_path=db_path,
+        build_db_if_missing=False,
+        planner=Planner(),
+        generator=Generator(),
+        synthesizer=Synthesizer(),
+        cache=InMemoryCache(),
+    )
+    try:
+        response = client.post("/analyze-sql", json={"question": "List the regions"})
+    finally:
+        routes._sql_pipeline = None
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "success"
+    assert body["insight"] == (
+        "Regions on file: North America, EMEA, APAC, LATAM."
+    )
+    assert body["result"]["row_count"] == 4
+    assert "SELECT" in body["sql"].upper()
+

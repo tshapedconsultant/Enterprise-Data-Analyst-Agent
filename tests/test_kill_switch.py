@@ -37,6 +37,29 @@ def _clear_switch():
     reset_kill_switch()
 
 
+def _real_redis():
+    """Return a client for database 15, or skip when Redis is not configured."""
+    url = os.getenv("REDIS_URL", "").strip()
+    if not url:
+        pytest.skip("REDIS_URL is not set")
+    redis = pytest.importorskip("redis")
+    if url.rstrip("/").endswith("/0"):
+        url = url.rstrip("/")[:-1] + "15"
+    elif url.endswith("/"):
+        url = url + "15"
+    client = redis.Redis.from_url(
+        url,
+        decode_responses=True,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+    )
+    try:
+        client.ping()
+    except Exception as exc:
+        pytest.skip(f"Redis is not reachable: {exc}")
+    return client
+
+
 def _trusted() -> dict:
     state = create_initial_state("Analyze revenue by region")
     state["next_agent"] = "Data_Analyst"
@@ -255,32 +278,46 @@ def test_redis_store_is_shared_across_controllers():
         def __init__(self):
             self.kv = {}
             self.lists = {}
+            self._lock = threading.RLock()
 
         def get(self, key):
-            return self.kv.get(key)
+            with self._lock:
+                return self.kv.get(key)
 
         def set(self, key, value, nx=False, px=None):
-            if nx and key in self.kv:
-                return False
-            self.kv[key] = value
-            return True
+            with self._lock:
+                if nx and key in self.kv:
+                    return False
+                self.kv[key] = value
+                return True
 
         def delete(self, key):
-            self.kv.pop(key, None)
+            with self._lock:
+                self.kv.pop(key, None)
+
+        def eval(self, script, numkeys, key, token):
+            with self._lock:
+                if self.kv.get(key) == token:
+                    self.kv.pop(key, None)
+                    return 1
+                return 0
 
         def rpush(self, key, value):
-            self.lists.setdefault(key, []).append(value)
+            with self._lock:
+                self.lists.setdefault(key, []).append(value)
 
         def lrange(self, key, start, end):
-            rows = self.lists.get(key, [])
-            if end == -1:
-                end = len(rows) - 1
-            return rows[start : end + 1]
+            with self._lock:
+                rows = self.lists.get(key, [])
+                if end == -1:
+                    end = len(rows) - 1
+                return rows[start : end + 1]
 
         def pipeline(self):
             return _Pipe(self)
 
-    store = RedisSwitchStore(_Redis())
+    client = _Redis()
+    store = RedisSwitchStore(client)
     first = KillSwitch(store)
     second = KillSwitch(store)
     first.engage(principal="emergency", reason="halt")
@@ -291,6 +328,121 @@ def test_redis_store_is_shared_across_controllers():
         "engage",
         "release",
     ]
+    assert [event["seq"] for event in first.status()["audit"]] == [1, 2]
+    assert first.status()["audit_high_water"] == 2
+    from core.kill_switch import _LOCK_KEY
+
+    assert _LOCK_KEY not in client.kv
+
+
+def _locking_redis():
+    """In-memory Redis double whose lock release is compare-and-delete."""
+
+    class _Pipe:
+        def __init__(self, client):
+            self.client = client
+            self.ops = []
+
+        def set(self, key, value):
+            self.ops.append(("set", key, value))
+
+        def rpush(self, key, value):
+            self.ops.append(("rpush", key, value))
+
+        def execute(self):
+            for op in self.ops:
+                if op[0] == "set":
+                    self.client.set(op[1], op[2])
+                else:
+                    self.client.rpush(op[1], op[2])
+
+    class _Redis:
+        def __init__(self):
+            self.kv = {}
+            self.lists = {}
+            self._lock = threading.RLock()
+
+        def get(self, key):
+            with self._lock:
+                return self.kv.get(key)
+
+        def set(self, key, value, nx=False, px=None):
+            with self._lock:
+                if nx and key in self.kv:
+                    return False
+                self.kv[key] = value
+                return True
+
+        def eval(self, script, numkeys, key, token):
+            with self._lock:
+                if self.kv.get(key) == token:
+                    self.kv.pop(key, None)
+                    return 1
+                return 0
+
+        def rpush(self, key, value):
+            with self._lock:
+                self.lists.setdefault(key, []).append(value)
+
+        def lrange(self, key, start, end):
+            with self._lock:
+                rows = self.lists.get(key, [])
+                if end == -1:
+                    end = len(rows) - 1
+                return list(rows[start : end + 1])
+
+        def pipeline(self):
+            return _Pipe(self)
+
+    return _Redis()
+
+
+def test_redis_release_does_not_delete_another_owners_lock():
+    from core.kill_switch import RedisSwitchStore, _LOCK_KEY
+
+    client = _locking_redis()
+    store = RedisSwitchStore(client)
+    client.kv[_LOCK_KEY] = "owner-b"
+    store._release_lock("owner-a")
+    assert client.kv[_LOCK_KEY] == "owner-b"
+    store._release_lock("owner-b")
+    assert _LOCK_KEY not in client.kv
+
+
+def test_concurrent_audit_sequences_are_unique_and_ordered():
+    from core.kill_switch import KillSwitch, MemoryStore
+
+    switch = KillSwitch(MemoryStore(notify=False))
+    threads = [
+        threading.Thread(target=switch.record_cooperative_abort, args=("python_tool", 0))
+        for _ in range(32)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(2)
+    audit = switch.status()["audit"]
+    seqs = [event["seq"] for event in audit]
+    assert seqs == list(range(1, 33))
+    assert len(set(seqs)) == 32
+    assert switch.status()["audit_high_water"] == 32
+
+
+def test_concurrent_redis_audit_sequences_are_unique_and_ordered():
+    from core.kill_switch import KillSwitch, RedisSwitchStore
+
+    switch = KillSwitch(RedisSwitchStore(_locking_redis()))
+    threads = [
+        threading.Thread(target=switch.record_cooperative_abort, args=("sql_execute", 1))
+        for _ in range(24)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(2)
+    seqs = [event["seq"] for event in switch.status()["audit"]]
+    assert seqs == list(range(1, 25))
+    assert switch.status()["audit_high_water"] == 24
 
 
 def test_unreadable_store_fails_closed(db_path):
@@ -503,7 +655,7 @@ def test_pipeline_stops_before_the_next_model_call(db_path):
     assert planner.calls == 1
     assert generator.calls == 0
     assert state["status"] == "failed"
-    assert state["history"] == ["kill_switch: sql_generator"]
+    assert state["history"] == ["kill_switch: sql_planner"]
 
 
 def test_epoch_survives_release_and_still_revokes_older_work():
@@ -623,3 +775,185 @@ def test_worker_skips_the_follow_up_model_call_after_engage():
     )
     assert calls["n"] == 1
     assert result[-1].additional_kwargs["kill_switch"] is True
+
+
+def test_call_epoch_discards_the_response_when_the_epoch_moves_during_the_call():
+    from core.kill_switch import KillSwitchEngaged, call_provider
+
+    def provider():
+        get_kill_switch().engage(principal="emergency", reason="during")
+        get_kill_switch().release(principal="recovery", reason="clear")
+        return "model answer"
+
+    with pytest.raises(KillSwitchEngaged):
+        call_provider("worker_llm", provider)
+
+
+def test_run_epoch_blocks_a_later_call_after_engage_and_release():
+    from core.kill_switch import KillSwitchEngaged, bind_run_epoch, call_provider
+
+    calls = {"n": 0}
+
+    def provider():
+        calls["n"] += 1
+        return "model answer"
+
+    with bind_run_epoch():
+        assert call_provider("sql_planner", provider) == "model answer"
+        get_kill_switch().engage(principal="emergency", reason="between")
+        get_kill_switch().release(principal="recovery", reason="clear")
+        assert get_kill_switch().is_engaged() is False
+        with pytest.raises(KillSwitchEngaged):
+            call_provider("sql_generator", provider)
+    assert calls["n"] == 1
+
+
+def test_run_epoch_stops_the_generator_after_the_planner(db_path):
+    from sql_agent.cache import InMemoryCache
+    from sql_agent.pipeline import SQLAnalyticsPipeline
+    from sql_agent.state import QueryPlan
+
+    class Planner:
+        def __init__(self):
+            self.calls = 0
+
+        def plan(self, question, schema_text):
+            self.calls += 1
+            get_kill_switch().engage(principal="emergency", reason="between stages")
+            get_kill_switch().release(principal="recovery", reason="clear")
+            return QueryPlan(tables=["regions"], metrics=["count"], reasoning="x")
+
+    class Generator:
+        def __init__(self):
+            self.calls = 0
+
+        def generate(self, question, schema_text, plan, feedback=None, previous_sql=None):
+            self.calls += 1
+            raise AssertionError("generator must not run")
+
+    class Synthesizer:
+        def synthesize(self, *args, **kwargs):
+            raise AssertionError("synthesizer must not run")
+
+    planner = Planner()
+    generator = Generator()
+    pipe = SQLAnalyticsPipeline(
+        db_path=db_path,
+        planner=planner,
+        generator=generator,
+        synthesizer=Synthesizer(),
+        cache=InMemoryCache(),
+    )
+    state = pipe.run("List regions")
+    assert planner.calls == 1
+    assert generator.calls == 0
+    assert state["status"] == "failed"
+    assert state["history"] == ["kill_switch: sql_planner"]
+
+
+def test_run_stream_keeps_run_epoch_after_engage_and_release(monkeypatch):
+    """Engage and release between streamed steps of a full /run.
+
+    The analyst finishes, the switch is engaged and released while LangGraph
+    streaming is suspended, and the next model call still sees the epoch
+    captured at the start of that run.
+    """
+    import json
+
+    from langchain_core.messages import AIMessage
+
+    from api.routes import app
+    from core.kill_switch import call_provider, current_run_epoch
+
+    from workflow.team import EnterpriseDataTeam
+
+    monkeypatch.setenv("OPENAI_API_KEY", "ci-placeholder-not-a-credential")
+    seen = []
+    provider_calls = []
+    suspended = []
+
+    def invoke(self, state):
+        seen.append((self.name, current_run_epoch()))
+        if self.name == "Data_Analyst":
+            text = call_provider("worker_llm", lambda: "ANALYSIS: revenue is 120")
+            provider_calls.append("analyst")
+            return [AIMessage(content=text)]
+
+        provider_calls.append("strategist")
+
+        def _strategy():
+            provider_calls.append("strategist-provider")
+            return "STRATEGY: should not be produced"
+
+        return [AIMessage(content=call_provider("worker_llm", _strategy))]
+
+    original_steps = EnterpriseDataTeam._stream_steps
+
+    def stream_steps(self, state, run_config):
+        released = False
+        for event in original_steps(self, state, run_config):
+            yield event
+            if (
+                not released
+                and event.get("type") == "action"
+                and event.get("agent") == "Data_Analyst"
+            ):
+                suspended.append(current_run_epoch())
+                get_kill_switch().engage(principal="emergency", reason="between stages")
+                get_kill_switch().release(principal="recovery", reason="clear")
+                released = True
+
+    monkeypatch.setattr("agents.worker.WorkerAgent.invoke", invoke)
+    monkeypatch.setattr(EnterpriseDataTeam, "_stream_steps", stream_steps)
+    client = TestClient(app)
+    events = []
+    with client.stream(
+        "POST",
+        "/run",
+        json={"query": "Analyze revenue by region"},
+    ) as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if not line:
+                continue
+            events.append(json.loads(line))
+
+    assert get_kill_switch().is_engaged() is False
+    assert suspended == [0]
+    assert ("Data_Analyst", 0) in seen
+    assert ("Business_Strategist", 0) in seen
+    assert provider_calls == ["analyst", "strategist"]
+    outputs = " ".join(str(event.get("output", "")) for event in events)
+    assert "ANALYSIS: revenue is 120" in outputs
+    assert "STRATEGY: should not be produced" not in outputs
+    assert not any(event.get("type") == "error" for event in events)
+
+
+def test_release_lock_lua_against_real_redis():
+    """The unlock script deletes the lock only when the owner token still matches."""
+    import uuid
+
+    from core.kill_switch import RedisSwitchStore, _RELEASE_LOCK_LUA
+
+    client = _real_redis()
+    key = "eda:test:lock:" + uuid.uuid4().hex
+    try:
+        client.set(key, "owner-a")
+        assert client.eval(_RELEASE_LOCK_LUA, 1, key, "owner-b") == 0
+        assert client.get(key) == "owner-a"
+        assert client.eval(_RELEASE_LOCK_LUA, 1, key, "owner-a") == 1
+        assert client.get(key) is None
+
+        store = RedisSwitchStore(client)
+        client.set("eda:kill_switch:lock", "owner-b")
+        store._release_lock("owner-a")
+        assert client.get("eda:kill_switch:lock") == "owner-b"
+        store._release_lock("owner-b")
+        assert client.get("eda:kill_switch:lock") is None
+    finally:
+        client.delete(
+            key,
+            "eda:kill_switch:lock",
+            "eda:kill_switch:state",
+            "eda:kill_switch:audit",
+        )

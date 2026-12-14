@@ -47,7 +47,13 @@ from sql_agent.decision_engine import (
     route_after_validate,
 )
 from sql_agent.state import GeneratedSQL, QueryPlan, SQLPipelineState
-from core.kill_switch import find_kill_switch, get_kill_switch
+from core.kill_switch import (
+    KillSwitchEngaged,
+    bind_run_epoch,
+    current_run_epoch,
+    find_kill_switch,
+    get_kill_switch,
+)
 from utils.observability import build_sql_run_config
 from utils.security_guard import is_prompt_injection_attempt, sql_fingerprint
 
@@ -107,8 +113,9 @@ class SQLAnalyticsPipeline:
 
     def _plan_node(self, state: SQLPipelineState) -> dict:
         history = list(state.get("history", []))
-        get_kill_switch().refuse_or_raise("sql_planner")
+        self._require_model_stage("sql_planner")
         plan = self.planner.plan(state["question"], self.schema_text)
+        self._require_model_stage("sql_planner")
         history.append(f"plan: tables={plan.tables}")
         return {"plan": plan.model_dump(), "history": history}
 
@@ -121,7 +128,7 @@ class SQLAnalyticsPipeline:
             if plan.tables
             else self.schema_text
         )
-        get_kill_switch().refuse_or_raise("sql_generator")
+        self._require_model_stage("sql_generator")
         result = self.generator.generate(
             question=state["question"],
             schema_text=schema_for_gen,
@@ -129,6 +136,7 @@ class SQLAnalyticsPipeline:
             feedback=feedback,
             previous_sql=state.get("sql"),
         )
+        self._require_model_stage("sql_generator")
         attempts = state.get("attempts", 0) + 1
         history.append(
             f"generate(attempt {attempts}): {result.sql[:60]}"
@@ -196,15 +204,27 @@ class SQLAnalyticsPipeline:
     def _synthesize_node(self, state: SQLPipelineState) -> dict:
         history = list(state.get("history", []))
         result = state["result"]
-        get_kill_switch().refuse_or_raise("sql_synthesizer")
+        self._require_model_stage("sql_synthesizer")
         insight = self.synthesizer.synthesize(
             state["question"],
             result["columns"],
             result["rows"],
             truncated=result.get("truncated", False),
         )
+        self._require_model_stage("sql_synthesizer")
         history.append("synthesize: insight produced")
         return {"insight": insight, "status": "success", "history": history}
+
+    def _require_model_stage(self, surface: str) -> None:
+        """Refuse a stage when the switch is engaged or this run's epoch moved.
+
+        Injected agents do not go through ``call_provider``, so the stage
+        itself checks the run epoch before the call and again after it.
+        """
+        get_kill_switch().refuse_or_raise(surface)
+        bound = current_run_epoch()
+        if bound is not None and get_kill_switch().revoked_since(bound):
+            raise KillSwitchEngaged(surface)
 
     def _finalize_error_node(self, state: SQLPipelineState) -> dict:
         history = list(state.get("history", []))
@@ -307,7 +327,8 @@ class SQLAnalyticsPipeline:
         }
         run_config = build_sql_run_config(question, session_id=session_id)
         try:
-            final_state = self.graph.invoke(initial, config=run_config)
+            with bind_run_epoch():
+                final_state = self.graph.invoke(initial, config=run_config)
         except Exception as exc:
             halted = find_kill_switch(exc)
             if halted is None:

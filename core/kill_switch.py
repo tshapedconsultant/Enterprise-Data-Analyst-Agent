@@ -18,6 +18,12 @@ with and stops when the stored epoch is newer, even if the switch has already
 been released. A Redis pub/sub notice can wake that check sooner. A lost
 notice does not drop the revocation: the next read of the epoch still sees it.
 
+A run also keeps one immutable ``run_epoch``, captured when that run starts.
+Every later model call checks that same epoch before the provider runs and
+again after the response comes back. The ``call_epoch`` taken at the start of
+one call only sees a change during that call. ``run_epoch`` still rejects the
+next call when an engage and a release both happened between calls.
+
 In-flight SQL is interrupted with ``sqlite3.Connection.interrupt``. That
 outcome is ``execution_terminated``. Python work only notices the epoch at a
 checkpoint and then discards its result. That outcome is
@@ -25,8 +31,11 @@ checkpoint and then discards its result. That outcome is
 that has already been sent is not aborted; the next model call checks the
 switch before it starts.
 
-The audit log is append-only. It is not tamper-evident: there is no hash
-chain, no separate writer permission, and no authenticated external store.
+The audit log is append-only. Each event gets a ``seq`` while the store lock
+is held, and ``audit_high_water`` is stored on the state, outside the event
+list, so a shortened list is visible. A caller who can rewrite the whole
+state can rewrite that counter too. There is no hash chain, no separate
+writer permission, and no authenticated external store.
 """
 
 from __future__ import annotations
@@ -38,8 +47,10 @@ import re
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Iterator, Optional, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +61,14 @@ _PRINCIPAL_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _STATE_KEY = "eda:kill_switch:state"
 _AUDIT_KEY = "eda:kill_switch:audit"
 _LOCK_KEY = "eda:kill_switch:lock"
+# Compare the owner token and delete in one Redis operation. A GET followed
+# by DELETE can remove a lock another process acquired after the token expired.
+_RELEASE_LOCK_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+return 0
+"""
 _EPOCH_CHANNEL = "eda:kill_switch:epoch"
 
 Mutator = Callable[[dict, list], None]
@@ -107,6 +126,7 @@ def _fresh_state() -> dict:
         "engaged_at": None,
         "blocked": {},
         "epoch": 0,
+        "audit_high_water": 0,
     }
 
 
@@ -119,7 +139,74 @@ def _copy_state(state: dict) -> dict:
         "engaged_at": state.get("engaged_at"),
         "blocked": {str(key): int(value) for key, value in dict(blocked).items()},
         "epoch": int(state.get("epoch") or 0),
+        "audit_high_water": int(state.get("audit_high_water") or 0),
     }
+
+
+def _stamp_audit(state: dict, events: list) -> None:
+    """Assign unique sequence numbers while the caller holds the store lock."""
+    high = int(state.get("audit_high_water") or 0)
+    for event in events:
+        high += 1
+        event["seq"] = high
+    state["audit_high_water"] = high
+
+
+_RUN_EPOCH: ContextVar[Optional[int]] = ContextVar("kill_switch_run_epoch", default=None)
+
+
+def current_run_epoch() -> Optional[int]:
+    """Epoch captured for the run on this context, if a run is bound."""
+    return _RUN_EPOCH.get()
+
+
+@contextmanager
+def bind_run_epoch() -> Iterator[int]:
+    """Capture the epoch for every model call in this run.
+
+    A store that cannot be read binds ``-1``, which fails closed on the next
+    check.
+    """
+    try:
+        epoch = int(get_kill_switch()._read_epoch())
+    except Exception:
+        logger.error("Kill switch epoch unreadable at run start; failing closed")
+        epoch = -1
+    token = _RUN_EPOCH.set(epoch)
+    try:
+        yield epoch
+    finally:
+        _RUN_EPOCH.reset(token)
+
+
+def _require_epoch(surface: str, call_epoch: int) -> None:
+    """Reject a model call whose run epoch or call epoch is no longer current."""
+    switch = get_kill_switch()
+    bound = _RUN_EPOCH.get()
+    if bound is not None and switch.revoked_since(bound):
+        raise KillSwitchEngaged(surface)
+    if switch.revoked_since(call_epoch):
+        raise KillSwitchEngaged(surface)
+
+
+def call_provider(surface: str, fn: Callable[[], Any]) -> Any:
+    """Run ``fn`` only while this run's epoch and this call's epoch stay current.
+
+    The check runs before ``fn`` and again after it returns. A response that
+    arrives after the epoch moved is discarded by raising :class:`KillSwitchEngaged`.
+    """
+    switch = get_kill_switch()
+    if switch.refuse_if_engaged(surface):
+        raise KillSwitchEngaged(surface)
+    try:
+        call_epoch = int(switch._read_epoch())
+    except Exception:
+        logger.error("Kill switch epoch unreadable; failing closed")
+        call_epoch = -1
+    _require_epoch(surface, call_epoch)
+    result = fn()
+    _require_epoch(surface, call_epoch)
+    return result
 
 
 def _publish(event: dict) -> None:
@@ -183,6 +270,7 @@ class MemoryStore:
             state = _copy_state(self._state)
             events: list[dict] = []
             fn(state, events)
+            _stamp_audit(state, events)
             self._state = _copy_state(state)
             self._audit.extend(dict(event) for event in events)
             return [dict(event) for event in events]
@@ -231,6 +319,7 @@ class RedisSwitchStore:
             state = self.read_state()
             events: list[dict] = []
             fn(state, events)
+            _stamp_audit(state, events)
             pipe = self._client.pipeline()
             pipe.set(_STATE_KEY, json.dumps(_copy_state(state)))
             for event in events:
@@ -238,9 +327,18 @@ class RedisSwitchStore:
             pipe.execute()
             return events
         finally:
-            current = self._client.get(_LOCK_KEY)
-            if current == token:
-                self._client.delete(_LOCK_KEY)
+            self._release_lock(token)
+
+    def _release_lock(self, token: str) -> None:
+        """Delete the lock only when ``token`` is still the owner.
+
+        A failed script does not fall back to DELETE: the lock expires on its
+        own rather than removing a token this process no longer owns.
+        """
+        try:
+            self._client.eval(_RELEASE_LOCK_LUA, 1, _LOCK_KEY, token)
+        except Exception:
+            logger.error("kill switch lock release failed; leaving it to expire")
 
     def publish_epoch(self, epoch: int) -> None:
         """Best-effort wake-up. A missed publish still leaves the epoch in the state key."""
@@ -553,6 +651,7 @@ class KillSwitch:
                 "engaged_at": None,
                 "blocked": {},
                 "epoch": None,
+                "audit_high_water": None,
                 "audit": [],
                 "audit_retained": 0,
                 "store_ok": False,
@@ -564,6 +663,7 @@ class KillSwitch:
             "engaged_at": state["engaged_at"],
             "blocked": state["blocked"],
             "epoch": state["epoch"],
+            "audit_high_water": state["audit_high_water"],
             "audit": audit[-_STATUS_AUDIT_LIMIT:],
             "audit_retained": len(audit),
             "store_ok": True,
