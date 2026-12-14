@@ -229,13 +229,16 @@ Flow A is routed from `core/`. Flow B is routed from `sql_agent/decision_engine.
 | `core/decision_engine.py` | `decide_next_step()` chooses the node. `route_after_supervisor()` is the LangGraph edge (second authorization). |
 | `core/fallback_policy.py` | Recovery only (clarification, SQL/schema). Does not pick the worker. |
 | `core/confidence_gates.py` | `should_trust_output()` (0.7) and `passes_execution_gate()` (may a worker run now?) |
+| `core/kill_switch.py` | Process-local halt. Blocks worker dispatch, the Python tool, and the SQL executor. Not a distributed control plane. |
 | `sql_agent/decision_engine.py` | SQL retry / fail-safe edges (no LLM) |
 
 These three controls are not interchangeable:
 
 1. `apply_fallback()` — recover or clarify.
 2. `decide_next_step()` — which node is next, by rules.
-3. `passes_execution_gate()` — whether dispatch is authorized (`last_error`, confidence, `uncertainty_flags`).
+3. `passes_execution_gate()` — whether dispatch is authorized (`last_error`, confidence, `uncertainty_flags`, kill switch).
+
+`route_after_supervisor()` does not cover flow B. While the kill switch is engaged, `ReadOnlyQueryExecutor.execute` refuses the statement before SQLite opens, and `execute_python_analysis` refuses before generated code runs. `GET/POST /ops/kill-switch` requires `KILL_SWITCH_TOKEN`. That shared secret is a local control-plane lock. It is not role-based authorization, and the switch state is not shared across processes.
 
 ```text
 Flow A: Supervisor.decide()
@@ -698,7 +701,8 @@ Enterprise-Data-Analyst-Agent/
 │   ├── state_signals.py        # refresh_control_signals (no LLM)
 │   ├── decision_engine.py      # decide_next_step + route_after_supervisor
 │   ├── fallback_policy.py      # apply_fallback (recovery, not routing)
-│   └── confidence_gates.py     # should_trust_output + passes_execution_gate
+│   ├── confidence_gates.py     # should_trust_output + passes_execution_gate
+│   └── kill_switch.py          # process-local halt for both pipelines
 ├── tools/
 │   ├── analysis_tools.py       # execute_python_analysis (+ Excel) & chart config
 │   └── security.py             # AST allowlist sandbox (check_code_safety)

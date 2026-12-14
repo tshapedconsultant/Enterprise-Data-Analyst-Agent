@@ -5,13 +5,14 @@ This module defines the REST API endpoints for interacting with the
 multi-agent data analysis system.
 """
 
+import hmac
 import json
 import logging
 import asyncio
 from datetime import datetime, timezone
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +27,7 @@ from config import (
     MESSAGE_WINDOW,
     MAX_ITERATIONS_DEFAULT,
 )
+from core.kill_switch import get_kill_switch
 from utils.query_validator import is_query_absurd, is_query_too_ambiguous
 from utils.security_guard import is_prompt_injection_attempt
 
@@ -92,6 +94,13 @@ class SQLAnalyzeRequest(BaseModel):
     )
 
 
+class KillSwitchCommand(BaseModel):
+    """Operator action. The bearer token, not this body, authorizes the change."""
+
+    actor: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=200)
+
+
 class HealthResponse(BaseModel):
     """Health check response model."""
     status: str
@@ -119,6 +128,33 @@ async def _get_sql_pipeline():
 # ============================================================================
 # API ROUTES
 # ============================================================================
+
+def _require_operator(authorization: Optional[str]) -> None:
+    """Shared-secret check for the local control plane.
+
+    Unset ``KILL_SWITCH_TOKEN`` refuses every mutation and status read.
+    This is not role-based authorization and not a revocation service.
+    """
+    expected = os.getenv("KILL_SWITCH_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Kill switch control is not configured.",
+        )
+    presented = ""
+    if authorization and authorization.startswith("Bearer "):
+        presented = authorization[7:]
+    if not presented or not hmac.compare_digest(presented, expected):
+        raise HTTPException(status_code=401, detail="Operator token required.")
+
+
+def _halt_if_engaged(surface: str) -> None:
+    if get_kill_switch().refuse_if_engaged(surface):
+        raise HTTPException(
+            status_code=503,
+            detail="Kill switch engaged. Execution is halted.",
+        )
+
 
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
@@ -159,6 +195,7 @@ async def run_workflow(request: QueryRequest):
         }
     """
     try:
+        _halt_if_engaged("http_run")
         # Validate query before processing
         is_absurd, absurd_reason = is_query_absurd(request.query)
         if is_absurd:
@@ -271,6 +308,7 @@ async def analyze_sql(request: SQLAnalyzeRequest):
         validation details, retry count, and the per-stage audit trail.
     """
     try:
+        _halt_if_engaged("http_sql")
         is_absurd, absurd_reason = is_query_absurd(request.question)
         if is_absurd:
             raise HTTPException(
@@ -300,12 +338,41 @@ async def analyze_sql(request: SQLAnalyzeRequest):
             "cache_hit": state.get("cache_hit"),
             "history": state.get("history"),
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("SQL pipeline execution failed")
         raise HTTPException(
             status_code=500,
             detail=f"Failed to execute SQL pipeline: {str(e)}",
         )
+
+
+@app.get("/ops/kill-switch")
+async def kill_switch_status(authorization: Optional[str] = Header(default=None)) -> dict:
+    """Return halt state. Requires the operator token. Does not echo the token."""
+    _require_operator(authorization)
+    return get_kill_switch().status()
+
+
+@app.post("/ops/kill-switch/engage")
+async def kill_switch_engage(
+    command: KillSwitchCommand,
+    authorization: Optional[str] = Header(default=None),
+) -> dict:
+    """Halt worker dispatch, Python tool execution, and SQL execution."""
+    _require_operator(authorization)
+    return get_kill_switch().engage(actor=command.actor, reason=command.reason)
+
+
+@app.post("/ops/kill-switch/release")
+async def kill_switch_release(
+    command: KillSwitchCommand,
+    authorization: Optional[str] = Header(default=None),
+) -> dict:
+    """Resume execution. Requires a reason so the audit row is not empty."""
+    _require_operator(authorization)
+    return get_kill_switch().release(actor=command.actor, reason=command.reason)
 
 
 # Mount static files for the web interface

@@ -13,6 +13,7 @@ from core.decision_engine import (
 )
 from core.fallback_policy import ASK_FOR_CLARIFICATION, apply_fallback
 from core.confidence_gates import passes_execution_gate, should_trust_output
+from core.kill_switch import get_kill_switch, reset_kill_switch
 from core.state import create_initial_state
 from core.state_signals import refresh_control_signals
 
@@ -190,6 +191,17 @@ class TestRouteAfterSupervisor:
         state["next_agent"] = "Data_Analyst"
         state["last_error"] = "tool failed"
         assert route_after_supervisor(state) == "FINISH"
+
+    def test_kill_switch_refuses_an_otherwise_authorized_worker(self):
+        state = create_initial_state("Analyze revenue")
+        state["next_agent"] = "Data_Analyst"
+        state["confidence_score"] = 0.9
+        get_kill_switch().engage(actor="ops", reason="halt")
+        try:
+            assert route_after_supervisor(state) == "FINISH"
+            assert passes_execution_gate(state) is False
+        finally:
+            reset_kill_switch()
 
     def test_invalid_or_missing_destination_finishes(self):
         state = create_initial_state("Analyze revenue")

@@ -12,6 +12,7 @@ import os
 from typing import Any, Optional
 from pathlib import Path
 from langchain_core.tools import tool
+from core.kill_switch import get_kill_switch
 from tools.security import check_code_safety
 
 # Try to import pandas (optional dependency for Excel support)
@@ -82,6 +83,10 @@ def execute_python_analysis(code: str, user_query: str = "") -> str:
         >>> execute_python_analysis("df.describe()")
         "ANALYSIS: Summary statistics computed successfully. | DATA: {...}"
     """
+    if get_kill_switch().refuse_if_engaged("python_tool"):
+        logger.warning("Kill switch engaged. Python analysis tool refused.")
+        return "ERROR: Kill switch engaged. Execution blocked."
+
     # Security check before execution
     is_safe, reason = check_code_safety(code)
     if not is_safe:

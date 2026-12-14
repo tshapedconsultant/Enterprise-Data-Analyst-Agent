@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from config import DEFAULT_MODEL, LLM_TEMPERATURE, VALID_AGENTS
 from core.confidence_gates import passes_execution_gate, should_trust_output
+from core.kill_switch import get_kill_switch
 from core.decision_engine import RoutingDecision, decide_next_step, normalize_agent
 from core.fallback_policy import (
     ASK_FOR_CLARIFICATION,
@@ -162,6 +163,9 @@ Do NOT choose the next agent — routing is handled by a separate rules engine."
 
             # Same function the LangGraph edge uses. Naming a worker here
             # still does not start it: route_after_supervisor checks again.
+            if next_agent != "FINISH" and get_kill_switch().is_engaged():
+                return "FINISH", "Kill switch is engaged. Worker dispatch is refused."
+
             if next_agent != "FINISH" and not passes_execution_gate(working):
                 return (
                     "FINISH",

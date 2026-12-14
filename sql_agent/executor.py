@@ -34,6 +34,7 @@ from sql_agent.config import (
     SQL_MAX_LIMIT,
     SQL_TIMEOUT_SECONDS,
 )
+from core.kill_switch import get_kill_switch
 from sql_agent.safety import validate_sql
 from sql_agent.schema import SchemaRegistry
 
@@ -126,8 +127,11 @@ class ReadOnlyQueryExecutor:
         Execute a validated SELECT statement and return a :class:`QueryResult`.
 
         Raises:
-            QueryExecutionError: on any database error or timeout.
+            QueryExecutionError: on kill switch, database error, or timeout.
         """
+        if get_kill_switch().refuse_if_engaged("sql_execute"):
+            raise QueryExecutionError("Kill switch engaged. SQL execution refused.")
+
         if self.registry is not None:
             check = validate_sql(sql, self.registry)
             if not check.is_valid:

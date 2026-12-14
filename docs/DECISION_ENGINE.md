@@ -150,7 +150,8 @@ Son **tres controles distintos**:
 | --- | --- |
 | `apply_fallback()` | ¿Hay que recuperar (aclarar, reset SQL) en lugar de seguir? |
 | `decide_next_step()` | Si se sigue, ¿cuál es el siguiente nodo según reglas? |
-| `passes_execution_gate()` | ¿Está autorizado despachar un worker ahora? (`last_error`, confianza ≥ 0.7, sin `uncertainty_flags`) |
+| `passes_execution_gate()` | ¿Está autorizado despachar un worker ahora? (`last_error`, confianza ≥ 0.7, sin `uncertainty_flags`, kill switch libre) |
+| `KillSwitch` | ¿Hay que parar **también** la herramienta Python y el ejecutor SQL? Estado en el proceso, no en el grafo |
 
 `route_after_supervisor()` **no** lee `state["next_agent"]` a ciegas. Vuelve a comprobar `VALID_AGENTS` y `passes_execution_gate()` justo antes de entrar al worker. Un `next_agent` obsoleto o no autorizado termina en **FINISH**.
 
@@ -172,6 +173,8 @@ Conditional edge → route_after_supervisor(state)
 ```
 
 Los workers refrescan señales **después** de añadir sus mensajes al estado.
+
+El pipeline SQL no pasa por esta arista. `core/kill_switch.py` es un cuarto control, distinto de los tres anteriores: si está engaged, `passes_execution_gate()` niega el worker **y** `sql_agent/executor.py` rechaza la sentencia antes de abrir SQLite. `tools/analysis_tools.py` hace la misma comprobación antes de ejecutar Python. El estado es local al proceso. `KILL_SWITCH_TOKEN` solo protege `GET/POST /ops/kill-switch`; no es autenticación de producción ni un plano de control distribuido.
 
 ---
 

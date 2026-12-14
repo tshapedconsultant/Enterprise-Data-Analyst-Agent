@@ -148,7 +148,9 @@ def route_after_supervisor(state: Mapping[str, Any]) -> str:
     """LangGraph conditional edge: second authorization before a worker.
 
     ``next_agent`` in state is not enough. This re-checks ``VALID_AGENTS``
-    and ``passes_execution_gate`` immediately before dispatch.
+    and ``passes_execution_gate`` immediately before dispatch. An engaged
+    kill switch fails that gate. The SQL pipeline does not use this edge;
+    its executor checks the switch itself.
     """
     raw = state.get("next_agent")
     if not raw:
