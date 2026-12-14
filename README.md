@@ -242,6 +242,8 @@ These three controls are not interchangeable:
 
 `POST /ops/kill-switch/engage` needs `KILL_SWITCH_TOKEN` only, so an emergency halt is not delayed. `POST /ops/kill-switch/release` also needs `KILL_SWITCH_RELEASE_TOKEN`. That pair is two-token operational recovery: two shared secrets. It is not Dual-Key Controlled Recovery, which would require verified people, separate duties, an incident and a recovery artifact, expiry, and replay protection. A name in the JSON body is ignored. Each engage increments a persistent epoch. Release does not roll it back. Redis pub/sub can wake a worker sooner; the epoch read is what decides. With `KILL_SWITCH_BACKEND=memory` (the default) the state is local to the process and a restart clears it. With `redis`, workers share the store, and a failed read or write is treated as engaged. The audit log is append-only. It is not tamper-evident.
 
+`bind_run_epoch()` stores the epoch at the start of the run. Each later model call checks that original epoch before the provider and again after the response. A separate call epoch only sees a change during that one call. Engage and then release leave the stored epoch ahead of the run, so a later stage that only reads the current epoch would miss the revocation. Redis takes the lock with `SET NX` and a unique owner token. Release is one Lua compare-and-delete of that token. If the script fails, the lock is left to expire. Audit sequence numbers are assigned under the store lock. `audit_high_water` lives outside the event list and shows when that list was shortened. A rewrite of the whole state can also rewrite the counter. There is no hash chain.
+
 ```text
 Flow A: Supervisor.decide()
         → apply_fallback → decide_next_step → passes_execution_gate
@@ -709,7 +711,7 @@ Enterprise-Data-Analyst-Agent/
 │   ├── decision_engine.py      # decide_next_step + route_after_supervisor
 │   ├── fallback_policy.py      # apply_fallback (recovery, not routing)
 │   ├── confidence_gates.py     # should_trust_output + passes_execution_gate
-│   └── kill_switch.py          # halt; memory by default, Redis fail-closed when configured
+│   └── kill_switch.py          # halt; run epoch captured at start; Redis lock released by compare-and-delete
 ├── tools/
 │   ├── analysis_tools.py       # execute_python_analysis (+ Excel) & chart config
 │   └── security.py             # AST allowlist sandbox (check_code_safety)
