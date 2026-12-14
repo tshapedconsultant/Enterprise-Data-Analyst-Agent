@@ -37,6 +37,29 @@ def _clear_switch():
     reset_kill_switch()
 
 
+def _real_redis():
+    """Return a client for database 15, or skip when Redis is not configured."""
+    url = os.getenv("REDIS_URL", "").strip()
+    if not url:
+        pytest.skip("REDIS_URL is not set")
+    redis = pytest.importorskip("redis")
+    if url.rstrip("/").endswith("/0"):
+        url = url.rstrip("/")[:-1] + "15"
+    elif url.endswith("/"):
+        url = url + "15"
+    client = redis.Redis.from_url(
+        url,
+        decode_responses=True,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+    )
+    try:
+        client.ping()
+    except Exception as exc:
+        pytest.skip(f"Redis is not reachable: {exc}")
+    return client
+
+
 def _trusted() -> dict:
     state = create_initial_state("Analyze revenue by region")
     state["next_agent"] = "Data_Analyst"
@@ -826,3 +849,111 @@ def test_run_epoch_stops_the_generator_after_the_planner(db_path):
     assert generator.calls == 0
     assert state["status"] == "failed"
     assert state["history"] == ["kill_switch: sql_planner"]
+
+
+def test_run_stream_keeps_run_epoch_after_engage_and_release(monkeypatch):
+    """Engage and release between streamed steps of a full /run.
+
+    The analyst finishes, the switch is engaged and released while LangGraph
+    streaming is suspended, and the next model call still sees the epoch
+    captured at the start of that run.
+    """
+    import json
+
+    from langchain_core.messages import AIMessage
+
+    from api.routes import app
+    from core.kill_switch import call_provider, current_run_epoch
+
+    from workflow.team import EnterpriseDataTeam
+
+    monkeypatch.setenv("OPENAI_API_KEY", "ci-placeholder-not-a-credential")
+    seen = []
+    provider_calls = []
+    suspended = []
+
+    def invoke(self, state):
+        seen.append((self.name, current_run_epoch()))
+        if self.name == "Data_Analyst":
+            text = call_provider("worker_llm", lambda: "ANALYSIS: revenue is 120")
+            provider_calls.append("analyst")
+            return [AIMessage(content=text)]
+
+        provider_calls.append("strategist")
+
+        def _strategy():
+            provider_calls.append("strategist-provider")
+            return "STRATEGY: should not be produced"
+
+        return [AIMessage(content=call_provider("worker_llm", _strategy))]
+
+    original_steps = EnterpriseDataTeam._stream_steps
+
+    def stream_steps(self, state, run_config):
+        released = False
+        for event in original_steps(self, state, run_config):
+            yield event
+            if (
+                not released
+                and event.get("type") == "action"
+                and event.get("agent") == "Data_Analyst"
+            ):
+                suspended.append(current_run_epoch())
+                get_kill_switch().engage(principal="emergency", reason="between stages")
+                get_kill_switch().release(principal="recovery", reason="clear")
+                released = True
+
+    monkeypatch.setattr("agents.worker.WorkerAgent.invoke", invoke)
+    monkeypatch.setattr(EnterpriseDataTeam, "_stream_steps", stream_steps)
+    client = TestClient(app)
+    events = []
+    with client.stream(
+        "POST",
+        "/run",
+        json={"query": "Analyze revenue by region"},
+    ) as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if not line:
+                continue
+            events.append(json.loads(line))
+
+    assert get_kill_switch().is_engaged() is False
+    assert suspended == [0]
+    assert ("Data_Analyst", 0) in seen
+    assert ("Business_Strategist", 0) in seen
+    assert provider_calls == ["analyst", "strategist"]
+    outputs = " ".join(str(event.get("output", "")) for event in events)
+    assert "ANALYSIS: revenue is 120" in outputs
+    assert "STRATEGY: should not be produced" not in outputs
+    assert not any(event.get("type") == "error" for event in events)
+
+
+def test_release_lock_lua_against_real_redis():
+    """The unlock script deletes the lock only when the owner token still matches."""
+    import uuid
+
+    from core.kill_switch import RedisSwitchStore, _RELEASE_LOCK_LUA
+
+    client = _real_redis()
+    key = "eda:test:lock:" + uuid.uuid4().hex
+    try:
+        client.set(key, "owner-a")
+        assert client.eval(_RELEASE_LOCK_LUA, 1, key, "owner-b") == 0
+        assert client.get(key) == "owner-a"
+        assert client.eval(_RELEASE_LOCK_LUA, 1, key, "owner-a") == 1
+        assert client.get(key) is None
+
+        store = RedisSwitchStore(client)
+        client.set("eda:kill_switch:lock", "owner-b")
+        store._release_lock("owner-a")
+        assert client.get("eda:kill_switch:lock") == "owner-b"
+        store._release_lock("owner-b")
+        assert client.get("eda:kill_switch:lock") is None
+    finally:
+        client.delete(
+            key,
+            "eda:kill_switch:lock",
+            "eda:kill_switch:state",
+            "eda:kill_switch:audit",
+        )
