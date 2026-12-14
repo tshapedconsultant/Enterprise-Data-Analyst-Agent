@@ -174,7 +174,9 @@ Conditional edge → route_after_supervisor(state)
 
 Los workers refrescan señales **después** de añadir sus mensajes al estado.
 
-El pipeline SQL no pasa por esta arista. `core/kill_switch.py` es un cuarto control, distinto de los tres anteriores: si está engaged, `passes_execution_gate()` niega el worker **y** `sql_agent/executor.py` rechaza la sentencia antes de abrir SQLite. `tools/analysis_tools.py` hace la misma comprobación antes de ejecutar Python. El estado es local al proceso. `KILL_SWITCH_TOKEN` solo protege `GET/POST /ops/kill-switch`; no es autenticación de producción ni un plano de control distribuido.
+El pipeline SQL no pasa por esta arista. `core/kill_switch.py` es un cuarto control, distinto de los tres anteriores. `SQLAnalyticsPipeline.run()` lo consulta al entrar y otra vez antes del planner, del generador y del synthesizer. El ejecutor rechaza una sentencia nueva y, si ya está en curso, llama a `interrupt()` sobre la conexión registrada; un vigilante repite la lectura del almacén para ver el engage de otro proceso. Python en curso solo se cancela en el punto de control del tool, no a mitad de un bytecode. Una llamada al modelo que ya salió no se aborta; la siguiente no empieza.
+
+El estado por defecto es memoria de proceso y se pierde al reiniciar. Con `KILL_SWITCH_BACKEND=redis` se comparte, y si Redis no responde el control queda cerrado (engaged). `KILL_SWITCH_TOKEN` basta para activar. Liberar por HTTP exige además `KILL_SWITCH_RELEASE_TOKEN`. El campo `actor` del cuerpo no es una identidad: el principal es el rol del token (`emergency` o `recovery`). El registro del almacén es append-only. `KILL_SWITCH_AUDIT_PATH`, si se define, añade una línea JSON por engage, release, cancel o intento bloqueado. No es un IdP ni un SIEM.
 
 ---
 

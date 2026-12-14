@@ -95,10 +95,13 @@ class SQLAnalyzeRequest(BaseModel):
 
 
 class KillSwitchCommand(BaseModel):
-    """Operator action. The bearer token, not this body, authorizes the change."""
+    """Operator note. The bearer token authorizes the change, not this body.
 
-    actor: str = Field(min_length=1, max_length=64)
+    ``actor`` is accepted and ignored. It is not a verified identity.
+    """
+
     reason: str = Field(min_length=1, max_length=200)
+    actor: str = Field(default="", max_length=64)
 
 
 class HealthResponse(BaseModel):
@@ -129,11 +132,18 @@ async def _get_sql_pipeline():
 # API ROUTES
 # ============================================================================
 
-def _require_operator(authorization: Optional[str]) -> None:
-    """Shared-secret check for the local control plane.
+def _bearer(value: Optional[str]) -> str:
+    if value and value.startswith("Bearer "):
+        return value[7:]
+    return ""
 
-    Unset ``KILL_SWITCH_TOKEN`` refuses every mutation and status read.
+
+def _require_emergency(authorization: Optional[str]) -> None:
+    """Shared-secret check for engage and status.
+
+    Unset ``KILL_SWITCH_TOKEN`` refuses every control-plane read and engage.
     This is not role-based authorization and not a revocation service.
+    Emergency engage uses this token alone so a halt is not delayed.
     """
     expected = os.getenv("KILL_SWITCH_TOKEN", "").strip()
     if not expected:
@@ -141,11 +151,30 @@ def _require_operator(authorization: Optional[str]) -> None:
             status_code=503,
             detail="Kill switch control is not configured.",
         )
-    presented = ""
-    if authorization and authorization.startswith("Bearer "):
-        presented = authorization[7:]
+    presented = _bearer(authorization)
     if not presented or not hmac.compare_digest(presented, expected):
-        raise HTTPException(status_code=401, detail="Operator token required.")
+        raise HTTPException(status_code=401, detail="Emergency token required.")
+
+
+def _require_recovery(authorization: Optional[str], release_authorization: Optional[str]) -> None:
+    """Release needs the emergency token and a second recovery token."""
+    _require_emergency(authorization)
+    expected = os.getenv("KILL_SWITCH_RELEASE_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Recovery key is not configured.",
+        )
+    presented = _bearer(release_authorization)
+    if not presented or not hmac.compare_digest(presented, expected):
+        raise HTTPException(status_code=401, detail="Recovery token required.")
+
+
+def _switch_call(action):
+    try:
+        return action()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _halt_if_engaged(surface: str) -> None:
@@ -350,8 +379,8 @@ async def analyze_sql(request: SQLAnalyzeRequest):
 
 @app.get("/ops/kill-switch")
 async def kill_switch_status(authorization: Optional[str] = Header(default=None)) -> dict:
-    """Return halt state. Requires the operator token. Does not echo the token."""
-    _require_operator(authorization)
+    """Return halt state. Requires the emergency token. Does not echo the token."""
+    _require_emergency(authorization)
     return get_kill_switch().status()
 
 
@@ -360,19 +389,24 @@ async def kill_switch_engage(
     command: KillSwitchCommand,
     authorization: Optional[str] = Header(default=None),
 ) -> dict:
-    """Halt worker dispatch, Python tool execution, and SQL execution."""
-    _require_operator(authorization)
-    return get_kill_switch().engage(actor=command.actor, reason=command.reason)
+    """Halt execution. One emergency token is enough; recovery is not required."""
+    _require_emergency(authorization)
+    return _switch_call(
+        lambda: get_kill_switch().engage(principal="emergency", reason=command.reason)
+    )
 
 
 @app.post("/ops/kill-switch/release")
 async def kill_switch_release(
     command: KillSwitchCommand,
     authorization: Optional[str] = Header(default=None),
+    x_release_authorization: Optional[str] = Header(default=None),
 ) -> dict:
-    """Resume execution. Requires a reason so the audit row is not empty."""
-    _require_operator(authorization)
-    return get_kill_switch().release(actor=command.actor, reason=command.reason)
+    """Resume execution. Requires the emergency token and the recovery token."""
+    _require_recovery(authorization, x_release_authorization)
+    return _switch_call(
+        lambda: get_kill_switch().release(principal="recovery", reason=command.reason)
+    )
 
 
 # Mount static files for the web interface

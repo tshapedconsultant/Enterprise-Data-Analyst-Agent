@@ -84,6 +84,7 @@ Do not weaken `sql_agent/safety.py` or the AST allowlist with a prompt-only work
 ## Known limits
 
 - AST allowlist is not a container or a seccomp sandbox.
-- Redis is optional. The cache falls back to memory when `REDIS_URL` is unset.
+- Redis is optional for the SQL cache. The cache falls back to memory when `REDIS_URL` is unset.
+- The kill switch defaults to process memory. `KILL_SWITCH_BACKEND=redis` shares it and fails closed when that store is unreachable. HTTP release needs a second token. That is not per-operator identity. Python cancel is cooperative. An LLM call already sent is not aborted.
 - CI covers 3.11 and 3.12. The README badge may still say 3.10+.
 - No production identity, tenancy, or audit sink on `main`.

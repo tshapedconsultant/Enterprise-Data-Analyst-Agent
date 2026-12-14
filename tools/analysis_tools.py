@@ -83,10 +83,25 @@ def execute_python_analysis(code: str, user_query: str = "") -> str:
         >>> execute_python_analysis("df.describe()")
         "ANALYSIS: Summary statistics computed successfully. | DATA: {...}"
     """
-    if get_kill_switch().refuse_if_engaged("python_tool"):
+    switch = get_kill_switch()
+    if switch.refuse_if_engaged("python_tool"):
         logger.warning("Kill switch engaged. Python analysis tool refused.")
         return "ERROR: Kill switch engaged. Execution blocked."
 
+    # Python already running is cooperative: engage() sets the operation flag,
+    # and this wrapper checks it again when the body returns. It is not a thread kill.
+    with switch.operation() as op:
+        if op.cancelled:
+            return "ERROR: Kill switch engaged. Execution cancelled."
+        result = _execute_python_analysis_impl(code, user_query)
+        if op.cancelled:
+            switch.refuse_if_engaged("python_tool")
+            return "ERROR: Kill switch engaged. Execution cancelled."
+        return result
+
+
+def _execute_python_analysis_impl(code: str, user_query: str = "") -> str:
+    """Run the analysis body. The public tool checks the kill switch around this."""
     # Security check before execution
     is_safe, reason = check_code_safety(code)
     if not is_safe:

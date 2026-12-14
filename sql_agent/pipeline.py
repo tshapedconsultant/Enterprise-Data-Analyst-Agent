@@ -47,6 +47,7 @@ from sql_agent.decision_engine import (
     route_after_validate,
 )
 from sql_agent.state import GeneratedSQL, QueryPlan, SQLPipelineState
+from core.kill_switch import find_kill_switch, get_kill_switch
 from utils.observability import build_sql_run_config
 from utils.security_guard import is_prompt_injection_attempt, sql_fingerprint
 
@@ -106,6 +107,7 @@ class SQLAnalyticsPipeline:
 
     def _plan_node(self, state: SQLPipelineState) -> dict:
         history = list(state.get("history", []))
+        get_kill_switch().refuse_or_raise("sql_planner")
         plan = self.planner.plan(state["question"], self.schema_text)
         history.append(f"plan: tables={plan.tables}")
         return {"plan": plan.model_dump(), "history": history}
@@ -119,6 +121,7 @@ class SQLAnalyticsPipeline:
             if plan.tables
             else self.schema_text
         )
+        get_kill_switch().refuse_or_raise("sql_generator")
         result = self.generator.generate(
             question=state["question"],
             schema_text=schema_for_gen,
@@ -193,6 +196,7 @@ class SQLAnalyticsPipeline:
     def _synthesize_node(self, state: SQLPipelineState) -> dict:
         history = list(state.get("history", []))
         result = state["result"]
+        get_kill_switch().refuse_or_raise("sql_synthesizer")
         insight = self.synthesizer.synthesize(
             state["question"],
             result["columns"],
@@ -269,6 +273,18 @@ class SQLAnalyticsPipeline:
         Returns a dict with at least: ``insight``, ``status``, ``sql``,
         ``result``, ``validation``, ``attempts``, and ``history``.
         """
+        if get_kill_switch().refuse_if_engaged("sql_pipeline"):
+            return {
+                "question": question,
+                "status": "failed",
+                "insight": (
+                    "Kill switch engaged. Pipeline stopped before the next model call."
+                ),
+                "history": ["kill_switch: sql_pipeline"],
+                "attempts": 0,
+                "cache_hit": False,
+            }
+
         blocked, reason = is_prompt_injection_attempt(question)
         if blocked:
             return {
@@ -290,7 +306,22 @@ class SQLAnalyticsPipeline:
             "status": "pending",
         }
         run_config = build_sql_run_config(question, session_id=session_id)
-        final_state = self.graph.invoke(initial, config=run_config)
+        try:
+            final_state = self.graph.invoke(initial, config=run_config)
+        except Exception as exc:
+            halted = find_kill_switch(exc)
+            if halted is None:
+                raise
+            return {
+                "question": question,
+                "status": "failed",
+                "insight": (
+                    "Kill switch engaged. Pipeline stopped before the next model call."
+                ),
+                "history": [f"kill_switch: {halted.surface}"],
+                "attempts": 0,
+                "cache_hit": False,
+            }
         sql = final_state.get("sql")
         if sql:
             final_state = dict(final_state)

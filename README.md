@@ -229,7 +229,7 @@ Flow A is routed from `core/`. Flow B is routed from `sql_agent/decision_engine.
 | `core/decision_engine.py` | `decide_next_step()` chooses the node. `route_after_supervisor()` is the LangGraph edge (second authorization). |
 | `core/fallback_policy.py` | Recovery only (clarification, SQL/schema). Does not pick the worker. |
 | `core/confidence_gates.py` | `should_trust_output()` (0.7) and `passes_execution_gate()` (may a worker run now?) |
-| `core/kill_switch.py` | Process-local halt. Blocks worker dispatch, the Python tool, and the SQL executor. Not a distributed control plane. |
+| `core/kill_switch.py` | Halt for both pipelines. Memory by default. Redis when configured, and fail-closed if that store is unreachable. |
 | `sql_agent/decision_engine.py` | SQL retry / fail-safe edges (no LLM) |
 
 These three controls are not interchangeable:
@@ -238,7 +238,9 @@ These three controls are not interchangeable:
 2. `decide_next_step()` — which node is next, by rules.
 3. `passes_execution_gate()` — whether dispatch is authorized (`last_error`, confidence, `uncertainty_flags`, kill switch).
 
-`route_after_supervisor()` does not cover flow B. While the kill switch is engaged, `ReadOnlyQueryExecutor.execute` refuses the statement before SQLite opens, and `execute_python_analysis` refuses before generated code runs. `GET/POST /ops/kill-switch` requires `KILL_SWITCH_TOKEN`. That shared secret is a local control-plane lock. It is not role-based authorization, and the switch state is not shared across processes.
+`route_after_supervisor()` does not cover flow B. `SQLAnalyticsPipeline.run()` checks the kill switch before the graph, and again before the planner, generator, and synthesizer. `ReadOnlyQueryExecutor` refuses a new statement and interrupts one that is already running. `execute_python_analysis` checks before it starts and again when the body returns; that cancel is cooperative, not a thread kill. A model call that has already been sent is not aborted.
+
+`POST /ops/kill-switch/engage` needs `KILL_SWITCH_TOKEN` only, so an emergency halt is not delayed. `POST /ops/kill-switch/release` also needs `KILL_SWITCH_RELEASE_TOKEN`. A name in the JSON body is ignored. With `KILL_SWITCH_BACKEND=memory` (the default) the state is local to the process and a restart clears it. With `redis`, workers share the store, and a failed read or write is treated as engaged. These are two shared secrets plus an optional Redis key, not per-operator identity and not an external audit system.
 
 ```text
 Flow A: Supervisor.decide()
@@ -561,6 +563,11 @@ All settings live in [`config/settings.py`](config/settings.py) and can be overr
 | `SQL_BLOCKED_TABLE_PATTERNS` | ❌ | see `.env.example` | Metadata/catalog tables blocked in the AST validator |
 | `SQL_CACHE_BACKEND` | ❌ | `memory` | `memory` or `redis` for the question→SQL cache |
 | `REDIS_URL` | ❌ | `redis://localhost:6379/0` | Redis URL when `SQL_CACHE_BACKEND=redis` |
+| `KILL_SWITCH_TOKEN` | ❌ | unset | Emergency token for `/ops/kill-switch`. Unset refuses control-plane reads and engage |
+| `KILL_SWITCH_RELEASE_TOKEN` | ❌ | unset | Second token required only to release. Unset keeps a halt from being cleared over HTTP |
+| `KILL_SWITCH_BACKEND` | ❌ | `memory` | `memory` or `redis`. Redis fails closed when the store is unreachable |
+| `KILL_SWITCH_REDIS_URL` | ❌ | `REDIS_URL` | Redis URL for the kill switch when the backend is `redis` |
+| `KILL_SWITCH_AUDIT_PATH` | ❌ | unset | Optional append-only JSONL file. Not an external audit system |
 | `API_HOST` | ❌ | `127.0.0.1` | Server host (`0.0.0.0` exposes all interfaces) |
 | `API_PORT` | ❌ | `8000` | Server port |
 | `CORS_ORIGINS` | ❌ | `localhost:8000`, `127.0.0.1:8000` | Comma-separated allowed origins |
@@ -693,7 +700,7 @@ Enterprise-Data-Analyst-Agent/
 │   ├── supervisor.py           # Signal refresh + decision engine (no LLM routing by default)
 │   └── worker.py               # WorkerAgent base + Data_Analyst & Business_Strategist
 ├── api/
-│   └── routes.py               # FastAPI endpoints: /run (stream), /health, /
+│   └── routes.py               # FastAPI: /run, /analyze-sql, /health, /ops/kill-switch
 ├── config/
 │   └── settings.py             # Settings + security allowlists (env-driven)
 ├── core/
@@ -702,7 +709,7 @@ Enterprise-Data-Analyst-Agent/
 │   ├── decision_engine.py      # decide_next_step + route_after_supervisor
 │   ├── fallback_policy.py      # apply_fallback (recovery, not routing)
 │   ├── confidence_gates.py     # should_trust_output + passes_execution_gate
-│   └── kill_switch.py          # process-local halt for both pipelines
+│   └── kill_switch.py          # halt; memory by default, Redis fail-closed when configured
 ├── tools/
 │   ├── analysis_tools.py       # execute_python_analysis (+ Excel) & chart config
 │   └── security.py             # AST allowlist sandbox (check_code_safety)

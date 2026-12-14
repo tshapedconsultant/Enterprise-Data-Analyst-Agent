@@ -132,8 +132,11 @@ Do NOT choose the next agent — routing is handled by a separate rules engine."
             working: AgentState = {**state, **partial}  # type: ignore[assignment]
 
             if self.use_llm_assessment and self._assessment_chain is not None:
-                assessment = self._assessment_chain.invoke(working)
-                working = {**working, **self._merge_assessment(working, assessment)}
+                if get_kill_switch().refuse_if_engaged("supervisor_llm"):
+                    logger.warning("Kill switch engaged. Supervisor model call refused.")
+                else:
+                    assessment = self._assessment_chain.invoke(working)
+                    working = {**working, **self._merge_assessment(working, assessment)}
 
             fallback_action = apply_fallback(working)
             if fallback_action == ASK_FOR_CLARIFICATION:

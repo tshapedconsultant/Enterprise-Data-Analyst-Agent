@@ -1,10 +1,12 @@
-"""Process-local kill switch: block, isolate, recover, and audit."""
+"""Kill switch: block, cancel in-flight work, share state, recover, and audit."""
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -116,6 +118,7 @@ def test_control_api_requires_token_and_does_not_echo_it(monkeypatch):
     assert client.post("/ops/kill-switch/engage", json=body).status_code == 503
 
     monkeypatch.setenv("KILL_SWITCH_TOKEN", "local-prototype-token")
+    monkeypatch.setenv("KILL_SWITCH_RELEASE_TOKEN", "local-recovery-token")
     denied = client.post(
         "/ops/kill-switch/engage",
         json=body,
@@ -127,21 +130,421 @@ def test_control_api_requires_token_and_does_not_echo_it(monkeypatch):
     engaged = client.post("/ops/kill-switch/engage", json=body, headers=headers)
     assert engaged.status_code == 200
     assert engaged.json()["engaged"] is True
+    assert engaged.json()["principal"] == "emergency"
+    assert "ops" not in json.dumps(engaged.json()["audit"])
     assert "local-prototype-token" not in engaged.text
+    assert "local-recovery-token" not in engaged.text
 
     halted = client.post("/run", json={"query": "Analyze Q1 revenue"})
     assert halted.status_code == 503
+    assert client.get("/health").status_code == 200
 
     status = client.get("/ops/kill-switch", headers=headers)
     assert status.json()["audit"][0]["action"] == "engage"
-    released = client.post(
+    still_held = client.post(
         "/ops/kill-switch/release",
         json={"actor": "ops", "reason": "clear"},
         headers=headers,
     )
+    assert still_held.status_code == 401
+    assert client.get("/ops/kill-switch", headers=headers).json()["engaged"] is True
+
+    released = client.post(
+        "/ops/kill-switch/release",
+        json={"reason": "clear"},
+        headers={
+            **headers,
+            "X-Release-Authorization": "Bearer local-recovery-token",
+        },
+    )
+    assert released.status_code == 200
     assert released.json()["engaged"] is False
+    assert released.json()["principal"] == ""
+    assert "local-recovery-token" not in released.text
 
 
 def test_blank_reason_is_refused():
     with pytest.raises(ValueError):
         get_kill_switch().engage(actor="ops", reason="   ")
+
+
+def test_release_without_recovery_key_stays_engaged(monkeypatch):
+    from api.routes import app
+
+    monkeypatch.setenv("KILL_SWITCH_TOKEN", "local-prototype-token")
+    monkeypatch.delenv("KILL_SWITCH_RELEASE_TOKEN", raising=False)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer local-prototype-token"}
+    engaged = client.post(
+        "/ops/kill-switch/engage",
+        json={"reason": "halt"},
+        headers=headers,
+    )
+    assert engaged.status_code == 200
+    blocked = client.post(
+        "/ops/kill-switch/release",
+        json={"reason": "clear"},
+        headers={
+            **headers,
+            "X-Release-Authorization": "Bearer local-prototype-token",
+        },
+    )
+    assert blocked.status_code == 503
+    assert client.get("/ops/kill-switch", headers=headers).json()["engaged"] is True
+
+
+def test_client_actor_is_not_the_principal():
+    switch = get_kill_switch()
+    switch.engage(actor="imposter", reason="halt")
+    assert switch.status()["principal"] == "emergency"
+    assert "imposter" not in str(switch.status())
+
+
+def test_new_controller_sees_persisted_engagement():
+    from core.kill_switch import KillSwitch, MemoryStore
+
+    store = MemoryStore()
+    first = KillSwitch(store)
+    first.engage(principal="emergency", reason="halt")
+    restarted = KillSwitch(store)
+    assert restarted.is_engaged() is True
+    assert restarted.status()["audit"][0]["action"] == "engage"
+    restarted.release(principal="recovery", reason="clear")
+    again = KillSwitch(store)
+    assert again.is_engaged() is False
+    assert [event["action"] for event in again.status()["audit"]] == [
+        "engage",
+        "release",
+    ]
+
+
+def test_two_controllers_share_one_store():
+    from core.kill_switch import KillSwitch, MemoryStore
+
+    store = MemoryStore()
+    first = KillSwitch(store)
+    second = KillSwitch(store)
+    first.engage(principal="emergency", reason="halt")
+    assert second.refuse_if_engaged("worker_dispatch") is True
+    assert first.status()["blocked"]["worker_dispatch"] == 1
+    assert second.is_engaged() is True
+
+
+def test_redis_store_is_shared_across_controllers():
+    from core.kill_switch import KillSwitch, RedisSwitchStore
+
+    class _Pipe:
+        def __init__(self, client):
+            self.client = client
+            self.ops = []
+
+        def set(self, key, value):
+            self.ops.append(("set", key, value))
+
+        def rpush(self, key, value):
+            self.ops.append(("rpush", key, value))
+
+        def execute(self):
+            for op in self.ops:
+                if op[0] == "set":
+                    self.client.set(op[1], op[2])
+                else:
+                    self.client.rpush(op[1], op[2])
+
+    class _Redis:
+        def __init__(self):
+            self.kv = {}
+            self.lists = {}
+
+        def get(self, key):
+            return self.kv.get(key)
+
+        def set(self, key, value, nx=False, px=None):
+            if nx and key in self.kv:
+                return False
+            self.kv[key] = value
+            return True
+
+        def delete(self, key):
+            self.kv.pop(key, None)
+
+        def rpush(self, key, value):
+            self.lists.setdefault(key, []).append(value)
+
+        def lrange(self, key, start, end):
+            rows = self.lists.get(key, [])
+            if end == -1:
+                end = len(rows) - 1
+            return rows[start : end + 1]
+
+        def pipeline(self):
+            return _Pipe(self)
+
+    store = RedisSwitchStore(_Redis())
+    first = KillSwitch(store)
+    second = KillSwitch(store)
+    first.engage(principal="emergency", reason="halt")
+    assert second.is_engaged() is True
+    second.release(principal="recovery", reason="clear")
+    assert first.is_engaged() is False
+    assert [event["action"] for event in first.status()["audit"]] == [
+        "engage",
+        "release",
+    ]
+
+
+def test_unreadable_store_fails_closed(db_path):
+    from core.kill_switch import UnavailableStore
+
+    reset_kill_switch(UnavailableStore())
+    switch = get_kill_switch()
+    assert switch.is_engaged() is True
+    assert switch.status()["store_ok"] is False
+    assert passes_execution_gate(_trusted()) is False
+    with pytest.raises(QueryExecutionError, match="Kill switch engaged"):
+        ReadOnlyQueryExecutor(db_path).execute("SELECT 1")
+    with pytest.raises(RuntimeError):
+        switch.engage(principal="emergency", reason="halt")
+
+
+def test_audit_file_appends_and_release_does_not_truncate(tmp_path, monkeypatch):
+    path = tmp_path / "kill-switch.log"
+    monkeypatch.setenv("KILL_SWITCH_AUDIT_PATH", str(path))
+    switch = get_kill_switch()
+    switch.engage(principal="emergency", reason="halt")
+    switch.release(principal="recovery", reason="clear")
+    actions = [json.loads(line)["action"] for line in path.read_text(encoding="utf-8").splitlines()]
+    assert actions == ["engage", "release"]
+
+
+def test_engage_cancels_registered_python_operation():
+    switch = get_kill_switch()
+    saw = threading.Event()
+    done: list[str] = []
+
+    def work() -> None:
+        with switch.operation() as op:
+            saw.set()
+            while not op.cancelled:
+                time.sleep(0.01)
+            done.append("cancelled")
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    assert saw.wait(1)
+    switch.engage(principal="emergency", reason="stop python")
+    thread.join(1)
+    assert done == ["cancelled"]
+    assert not thread.is_alive()
+
+
+def test_python_tool_checkpoint_cancels_an_active_call(monkeypatch):
+    started = threading.Event()
+
+    def slow(code, user_query=""):
+        started.set()
+        while not get_kill_switch().is_engaged():
+            time.sleep(0.01)
+        return "ANALYSIS: should not be returned"
+
+    monkeypatch.setattr("tools.analysis_tools._execute_python_analysis_impl", slow)
+    holder: list[str] = []
+
+    def run() -> None:
+        holder.append(
+            execute_python_analysis.invoke(
+                {"code": "df.describe()", "user_query": "revenue"}
+            )
+        )
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert started.wait(1)
+    get_kill_switch().engage(principal="emergency", reason="stop tool")
+    thread.join(2)
+    assert holder
+    assert holder[0].startswith("ERROR: Kill switch engaged. Execution cancelled.")
+
+
+def _slow_sql() -> str:
+    return (
+        "WITH RECURSIVE c(x) AS ("
+        "SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 8000000"
+        ") SELECT SUM(x) FROM c"
+    )
+
+
+def _run_slow_sql(db_path, errors: list[str]) -> threading.Thread:
+    def run() -> None:
+        try:
+            ReadOnlyQueryExecutor(db_path, timeout_seconds=20).execute(_slow_sql())
+        except QueryExecutionError as exc:
+            errors.append(str(exc))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    deadline = time.time() + 5
+    while time.time() < deadline and get_kill_switch().active_sql_count() == 0:
+        time.sleep(0.01)
+    return thread
+
+
+def test_engage_interrupts_active_sql(db_path):
+    errors: list[str] = []
+    thread = _run_slow_sql(db_path, errors)
+    assert get_kill_switch().active_sql_count() >= 1
+    get_kill_switch().engage(principal="emergency", reason="stop query")
+    thread.join(8)
+    assert not thread.is_alive()
+    assert errors and "cancelled" in errors[0].lower()
+    assert "WITH RECURSIVE" not in str(get_kill_switch().status()["audit"])
+
+
+def test_other_controller_engage_interrupts_active_sql(db_path):
+    from core.kill_switch import KillSwitch, MemoryStore
+
+    store = MemoryStore()
+    reset_kill_switch(store)
+    other = KillSwitch(store)
+    errors: list[str] = []
+    thread = _run_slow_sql(db_path, errors)
+    assert get_kill_switch().active_sql_count() >= 1
+    other.engage(principal="emergency", reason="stop from other process")
+    thread.join(8)
+    assert not thread.is_alive()
+    assert errors and "cancelled" in errors[0].lower()
+
+
+def test_analyze_sql_halts_before_the_pipeline(monkeypatch):
+    from api.routes import app
+
+    monkeypatch.setenv("KILL_SWITCH_TOKEN", "local-prototype-token")
+    get_kill_switch().engage(principal="emergency", reason="halt")
+    client = TestClient(app)
+    response = client.post(
+        "/analyze-sql",
+        json={"question": "How many regions are there?"},
+    )
+    assert response.status_code == 503
+    assert client.get("/health").status_code == 200
+
+
+def test_pipeline_run_stops_before_the_planner(db_path):
+    from sql_agent.cache import InMemoryCache
+    from sql_agent.pipeline import SQLAnalyticsPipeline
+
+    class Planner:
+        def __init__(self):
+            self.calls = 0
+
+        def plan(self, question, schema_text):
+            self.calls += 1
+            raise AssertionError("planner must not run")
+
+    class Generator:
+        def generate(self, **kwargs):
+            raise AssertionError("generator must not run")
+
+    class Synthesizer:
+        def synthesize(self, *args, **kwargs):
+            raise AssertionError("synthesizer must not run")
+
+    planner = Planner()
+    pipe = SQLAnalyticsPipeline(
+        db_path=db_path,
+        planner=planner,
+        generator=Generator(),
+        synthesizer=Synthesizer(),
+        cache=InMemoryCache(),
+    )
+    get_kill_switch().engage(principal="emergency", reason="halt")
+    state = pipe.run("List regions")
+    assert state["status"] == "failed"
+    assert state["history"] == ["kill_switch: sql_pipeline"]
+    assert planner.calls == 0
+
+
+def test_pipeline_stops_before_the_next_model_call(db_path):
+    from sql_agent.cache import InMemoryCache
+    from sql_agent.pipeline import SQLAnalyticsPipeline
+    from sql_agent.state import QueryPlan
+
+    class Planner:
+        def __init__(self):
+            self.calls = 0
+
+        def plan(self, question, schema_text):
+            self.calls += 1
+            get_kill_switch().engage(principal="emergency", reason="mid-run")
+            return QueryPlan(tables=["regions"], metrics=["count"], reasoning="x")
+
+    class Generator:
+        def __init__(self):
+            self.calls = 0
+
+        def generate(self, question, schema_text, plan, feedback=None, previous_sql=None):
+            self.calls += 1
+            raise AssertionError("generator must not run")
+
+    class Synthesizer:
+        def synthesize(self, *args, **kwargs):
+            raise AssertionError("synthesizer must not run")
+
+    planner = Planner()
+    generator = Generator()
+    pipe = SQLAnalyticsPipeline(
+        db_path=db_path,
+        planner=planner,
+        generator=generator,
+        synthesizer=Synthesizer(),
+        cache=InMemoryCache(),
+    )
+    state = pipe.run("List regions")
+    assert planner.calls == 1
+    assert generator.calls == 0
+    assert state["status"] == "failed"
+    assert state["history"] == ["kill_switch: sql_generator"]
+
+
+def test_worker_does_not_start_a_model_call_when_engaged():
+    from agents.worker import WorkerAgent
+    from langchain_core.messages import AIMessage
+
+    calls = {"n": 0}
+
+    class Chain:
+        def invoke(self, payload):
+            calls["n"] += 1
+            return AIMessage(content="ANALYSIS: ok")
+
+    worker = WorkerAgent.__new__(WorkerAgent)
+    worker.name = "Data_Analyst"
+    worker.chain = Chain()
+    worker.tools = []
+    get_kill_switch().engage(principal="emergency", reason="halt")
+    result = worker.invoke({"messages": []})
+    assert calls["n"] == 0
+    assert result[0].additional_kwargs["kill_switch"] is True
+
+
+def test_worker_skips_the_follow_up_model_call_after_engage():
+    from agents.worker import WorkerAgent
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    calls = {"n": 0}
+
+    class Chain:
+        def invoke(self, payload):
+            calls["n"] += 1
+            get_kill_switch().engage(principal="emergency", reason="mid")
+            return AIMessage(content="no tool call")
+
+    worker = WorkerAgent.__new__(WorkerAgent)
+    worker.name = "Data_Analyst"
+    worker.chain = Chain()
+    worker.tools = [execute_python_analysis]
+    result = worker.invoke(
+        {"messages": [HumanMessage(content="revenue by region")]}
+    )
+    assert calls["n"] == 1
+    assert result[-1].additional_kwargs["kill_switch"] is True

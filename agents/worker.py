@@ -13,7 +13,15 @@ from langchain_core.messages import BaseMessage, AIMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.tools import BaseTool
 from core.state import AgentState
+from core.kill_switch import get_kill_switch
 from config import DEFAULT_MODEL, LLM_TEMPERATURE
+
+_MODEL_HALT = "ERROR: Kill switch engaged. Model call refused."
+
+
+def _model_halted(message: BaseMessage) -> bool:
+    kwargs = getattr(message, "additional_kwargs", None) or {}
+    return bool(kwargs.get("kill_switch"))
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +81,16 @@ class WorkerAgent:
         
         # Bind tools to the LLM
         return prompt | self.llm.bind_tools(self.tools)
+
+    def _call_model(self, payload: dict):
+        """Invoke the model only when the kill switch is not engaged."""
+        if get_kill_switch().refuse_if_engaged("worker_llm"):
+            logger.warning("Kill switch engaged. Worker model call refused.")
+            return AIMessage(
+                content=_MODEL_HALT,
+                additional_kwargs={"kill_switch": True},
+            )
+        return self.chain.invoke(payload)
     
     def invoke(self, state: AgentState) -> list[BaseMessage]:
         """
@@ -99,7 +117,9 @@ class WorkerAgent:
             chain_input = {"messages": messages_history}
             
             # For Business_Strategist with structured output, the chain handles it differently
-            result = self.chain.invoke(chain_input)
+            result = self._call_model(chain_input)
+            if _model_halted(result):
+                return [result]
             
             # Special handling for Business_Strategist with structured output
             if self.name == "Business_Strategist" and hasattr(self, 'strategy_schema'):
@@ -206,7 +226,9 @@ class WorkerAgent:
                         current_messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", [])
                         # Include the original result message, then synthetic tool call sequence
                         updated_messages = current_messages + [result] + messages
-                        final_result = self.chain.invoke({"messages": updated_messages})
+                        final_result = self._call_model({"messages": updated_messages})
+                        if _model_halted(final_result):
+                            return [final_result]
                         
                         if isinstance(final_result, BaseMessage):
                             messages.append(final_result)
@@ -285,7 +307,9 @@ class WorkerAgent:
                 # Safe access: handle both dict and TypedDict
                 current_messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", [])
                 updated_messages = current_messages + messages
-                final_result = self.chain.invoke({"messages": updated_messages})
+                final_result = self._call_model({"messages": updated_messages})
+                if _model_halted(final_result):
+                    return [final_result]
                 
                 # Ensure final result is a BaseMessage
                 if not isinstance(final_result, BaseMessage):

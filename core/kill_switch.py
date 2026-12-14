@@ -1,145 +1,519 @@
-"""Process-local execution halt.
+"""Execution halt for both pipelines.
 
-This is not a distributed control plane. State lives in this process.
-There is no shared store, no role directory, and no revocation list.
-Operators change it through ``api/routes.py`` only when ``KILL_SWITCH_TOKEN``
-is set. A missing token refuses control-plane mutations; it does not
-silently engage or release the switch.
+Default state is process memory: a restart clears it, and other processes do
+not see it. Set ``KILL_SWITCH_BACKEND=redis`` to share one store. If that
+backend is selected and cannot be read or written, every check fails closed
+(treated as engaged). There is no silent fall-back to "not engaged".
 
-The SQL pipeline does not use ``route_after_supervisor``. Callers that
-actually run code or SQL must call :meth:`KillSwitch.refuse_if_engaged`.
+This is not an identity provider and not an external evidence system.
+``principal`` is the token role (``emergency`` or ``recovery``). A name sent
+by the API client is ignored. The store log is append-only. ``release`` does
+not delete earlier events. ``KILL_SWITCH_AUDIT_PATH``, when set, also appends
+one JSON line per engage, release, cancel, or blocked attempt. Status
+responses show at most the latest 100 events.
+
+In-flight SQL is interrupted with ``sqlite3.Connection.interrupt``. Python
+work is cooperative: ``operation()`` sets a flag that the caller must observe.
+An LLM request that has already been sent is not aborted; the next model call
+checks the switch before it starts.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import os
+import re
 import threading
-from collections import deque
+import time
+import uuid
 from datetime import datetime, timezone
-from typing import Deque, Dict, List, Optional
+from typing import Any, Callable, Optional, Protocol
 
-_AUDIT_LIMIT = 32
+logger = logging.getLogger(__name__)
+
 _REASON_LIMIT = 200
-_ACTOR_LIMIT = 64
+_SURFACE_LIMIT = 40
+_STATUS_AUDIT_LIMIT = 100
+_PRINCIPAL_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_STATE_KEY = "eda:kill_switch:state"
+_AUDIT_KEY = "eda:kill_switch:audit"
+_LOCK_KEY = "eda:kill_switch:lock"
+
+Mutator = Callable[[dict, list], None]
 
 
-def _clip(value: str, limit: int) -> str:
-    text = " ".join(str(value).split())
-    if not text:
-        raise ValueError("actor and reason must be non-empty")
-    return text[:limit]
+class KillSwitchEngaged(Exception):
+    """Raised when a model call or pipeline stage must not start."""
+
+    def __init__(self, surface: str) -> None:
+        self.surface = surface
+        super().__init__(f"Kill switch engaged. {surface} refused.")
+
+
+def find_kill_switch(exc: BaseException) -> Optional[KillSwitchEngaged]:
+    """Return a halt error wrapped by the graph runner, if there is one."""
+    seen: set[int] = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, KillSwitchEngaged):
+            return current
+        nested = getattr(current, "exceptions", None)
+        if nested:
+            for item in nested:
+                found = find_kill_switch(item)
+                if found is not None:
+                    return found
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class KillSwitch:
-    """Thread-safe halt shared by the team graph and the SQL executor."""
+def _clip(value: str, limit: int) -> str:
+    text = " ".join(str(value).split())
+    if not text:
+        raise ValueError("reason must be non-empty")
+    return text[:limit]
+
+
+def _principal(value: str) -> str:
+    text = str(value).strip()
+    if not _PRINCIPAL_RE.fullmatch(text):
+        raise ValueError("principal must be a short role label")
+    return text
+
+
+def _fresh_state() -> dict:
+    return {
+        "engaged": False,
+        "principal": "",
+        "reason": "",
+        "engaged_at": None,
+        "blocked": {},
+    }
+
+
+def _copy_state(state: dict) -> dict:
+    blocked = state.get("blocked") or {}
+    return {
+        "engaged": bool(state.get("engaged")),
+        "principal": str(state.get("principal") or ""),
+        "reason": str(state.get("reason") or ""),
+        "engaged_at": state.get("engaged_at"),
+        "blocked": {str(key): int(value) for key, value in dict(blocked).items()},
+    }
+
+
+def _publish(event: dict) -> None:
+    """Structured line for a log collector, plus an optional append-only file."""
+    logger.info("kill_switch_audit %s", json.dumps(event, default=str))
+    path = os.getenv("KILL_SWITCH_AUDIT_PATH", "").strip()
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(event, default=str) + "\n")
+    except OSError as exc:
+        logger.error("kill switch audit file failed: %s", type(exc).__name__)
+
+
+class SwitchStore(Protocol):
+    def read_state(self) -> dict: ...
+    def read_audit(self) -> list: ...
+    def mutate(self, fn: Mutator) -> list: ...
+
+
+class MemoryStore:
+    """Process-local store. Shared only when the same object is injected."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._engaged = False
-        self._reason = ""
-        self._actor = ""
-        self._engaged_at: Optional[str] = None
-        self._blocked: Dict[str, int] = {}
-        self._audit: Deque[dict] = deque(maxlen=_AUDIT_LIMIT)
+        self._state = _fresh_state()
+        self._audit: list[dict] = []
+
+    def read_state(self) -> dict:
+        with self._lock:
+            return _copy_state(self._state)
+
+    def read_audit(self) -> list:
+        with self._lock:
+            return [dict(event) for event in self._audit]
+
+    def mutate(self, fn: Mutator) -> list:
+        with self._lock:
+            state = _copy_state(self._state)
+            events: list[dict] = []
+            fn(state, events)
+            self._state = _copy_state(state)
+            self._audit.extend(dict(event) for event in events)
+            return [dict(event) for event in events]
+
+
+class UnavailableStore:
+    """Used when a configured shared backend cannot be opened."""
+
+    def read_state(self) -> dict:
+        raise ConnectionError("kill switch store unavailable")
+
+    def read_audit(self) -> list:
+        raise ConnectionError("kill switch store unavailable")
+
+    def mutate(self, fn: Mutator) -> list:
+        raise ConnectionError("kill switch store unavailable")
+
+
+class RedisSwitchStore:
+    """Shared store. A lost connection raises; the switch then fails closed."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def read_state(self) -> dict:
+        raw = self._client.get(_STATE_KEY)
+        if not raw:
+            return _fresh_state()
+        return _copy_state(json.loads(raw))
+
+    def read_audit(self) -> list:
+        raw = self._client.lrange(_AUDIT_KEY, 0, -1)
+        return [json.loads(item) for item in raw]
+
+    def mutate(self, fn: Mutator) -> list:
+        token = uuid.uuid4().hex
+        acquired = False
+        for _ in range(50):
+            if self._client.set(_LOCK_KEY, token, nx=True, px=2000):
+                acquired = True
+                break
+            time.sleep(0.01)
+        if not acquired:
+            raise ConnectionError("kill switch store lock unavailable")
+        try:
+            state = self.read_state()
+            events: list[dict] = []
+            fn(state, events)
+            pipe = self._client.pipeline()
+            pipe.set(_STATE_KEY, json.dumps(_copy_state(state)))
+            for event in events:
+                pipe.rpush(_AUDIT_KEY, json.dumps(event, default=str))
+            pipe.execute()
+            return events
+        finally:
+            current = self._client.get(_LOCK_KEY)
+            if current == token:
+                self._client.delete(_LOCK_KEY)
+
+
+class SqlSlot:
+    """One running read-only connection in this process."""
+
+    def __init__(self, connection: Any) -> None:
+        self.connection = connection
+        self.cancelled = threading.Event()
+
+    def interrupt(self) -> None:
+        self.cancelled.set()
+        try:
+            self.connection.interrupt()
+        except Exception:
+            logger.exception("SQL interrupt failed")
+
+
+class Operation:
+    """Cooperative cancel flag for in-process Python work."""
+
+    def __init__(self, event: threading.Event, switch: "KillSwitch") -> None:
+        self._event = event
+        self._switch = switch
+
+    @property
+    def cancelled(self) -> bool:
+        if self._event.is_set():
+            return True
+        return self._switch.is_engaged()
+
+
+class _OperationContext:
+    def __init__(self, switch: "KillSwitch") -> None:
+        self._switch = switch
+        self._event = threading.Event()
+
+    def __enter__(self) -> Operation:
+        if self._switch.is_engaged():
+            self._event.set()
+        with self._switch._local:
+            self._switch._ops.append(self._event)
+        return Operation(self._event, self._switch)
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        with self._switch._local:
+            try:
+                self._switch._ops.remove(self._event)
+            except ValueError:
+                pass
+
+
+def store_from_environment() -> SwitchStore:
+    """Build the store named by the environment.
+
+    ``memory`` (the default) is local. ``redis`` is shared and fail-closed:
+    a missing URL, a failed import, or a failed ping does not fall back to a
+    disengaged memory switch.
+    """
+    backend = os.getenv("KILL_SWITCH_BACKEND", "memory").strip().lower()
+    if backend in ("", "memory"):
+        return MemoryStore()
+    if backend != "redis":
+        logger.error("Unknown KILL_SWITCH_BACKEND; failing closed")
+        return UnavailableStore()
+    url = os.getenv("KILL_SWITCH_REDIS_URL", "").strip() or os.getenv("REDIS_URL", "").strip()
+    if not url:
+        logger.error("KILL_SWITCH_BACKEND=redis but no URL; failing closed")
+        return UnavailableStore()
+    try:
+        import redis
+
+        client = redis.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+        client.ping()
+        return RedisSwitchStore(client)
+    except Exception as exc:
+        logger.error("Kill switch Redis unavailable (%s); failing closed", type(exc).__name__)
+        return UnavailableStore()
+
+
+class KillSwitch:
+    """Halt shared by the team graph, the Python tool, and the SQL executor."""
+
+    def __init__(self, store: Optional[SwitchStore] = None) -> None:
+        self._store = store if store is not None else MemoryStore()
+        self._local = threading.Lock()
+        self._sql: list[SqlSlot] = []
+        self._ops: list[threading.Event] = []
 
     def is_engaged(self) -> bool:
-        with self._lock:
-            return self._engaged
-
-    def engage(self, *, actor: str, reason: str) -> dict:
-        """Halt execution. Repeated engage keeps the first reason."""
-        who = _clip(actor, _ACTOR_LIMIT)
-        why = _clip(reason, _REASON_LIMIT)
-        with self._lock:
-            if not self._engaged:
-                self._engaged = True
-                self._actor = who
-                self._reason = why
-                self._engaged_at = _now()
-                self._append_locked(
-                    {"action": "engage", "actor": who, "reason": why, "at": self._engaged_at}
-                )
-            return self._status_locked()
-
-    def release(self, *, actor: str, reason: str) -> dict:
-        """Resume execution. A release without a reason is refused."""
-        who = _clip(actor, _ACTOR_LIMIT)
-        why = _clip(reason, _REASON_LIMIT)
-        with self._lock:
-            if self._engaged:
-                self._engaged = False
-                self._append_locked(
-                    {"action": "release", "actor": who, "reason": why, "at": _now()}
-                )
-                self._actor = ""
-                self._reason = ""
-                self._engaged_at = None
-            return self._status_locked()
-
-    def refuse_if_engaged(self, surface: str) -> bool:
-        """Return True when ``surface`` must not run. Records one audit row."""
-        name = _clip(surface, 40)
-        with self._lock:
-            if not self._engaged:
-                return False
-            self._blocked[name] = self._blocked.get(name, 0) + 1
-            if (
-                self._audit
-                and self._audit[-1].get("action") == "blocked"
-                and self._audit[-1].get("surface") == name
-            ):
-                self._audit[-1]["count"] = int(self._audit[-1].get("count", 1)) + 1
-            else:
-                self._append_locked(
-                    {
-                        "action": "blocked",
-                        "surface": name,
-                        "count": 1,
-                        "actor": self._actor,
-                        "reason": self._reason,
-                        "at": _now(),
-                    }
-                )
+        try:
+            return bool(self._store.read_state().get("engaged"))
+        except Exception:
+            logger.error("Kill switch store unreadable; failing closed")
             return True
 
+    def engage(self, *, reason: str, principal: str = "emergency", actor: str = "") -> dict:
+        """Halt execution. Repeated engage keeps the first reason.
+
+        ``actor`` is accepted and discarded. It is not an authenticated identity.
+        """
+        if actor:
+            logger.debug("Ignoring client-supplied kill switch actor label")
+        who = _principal(principal)
+        why = _clip(reason, _REASON_LIMIT)
+
+        def _fn(state: dict, events: list) -> None:
+            if state.get("engaged"):
+                return
+            state["engaged"] = True
+            state["principal"] = who
+            state["reason"] = why
+            state["engaged_at"] = _now()
+            events.append(
+                {
+                    "action": "engage",
+                    "principal": who,
+                    "reason": why,
+                    "at": state["engaged_at"],
+                }
+            )
+
+        try:
+            events = self._write(_fn)
+        except RuntimeError:
+            self._cancel_local(who, why)
+            raise
+        for event in events:
+            _publish(event)
+        self._cancel_local(who, why)
+        return self.status()
+
+    def release(self, *, reason: str, principal: str = "recovery", actor: str = "") -> dict:
+        """Resume execution. Does not delete the audit log.
+
+        The HTTP route requires a second token before it calls this. The
+        in-process method itself does not see the tokens.
+        """
+        if actor:
+            logger.debug("Ignoring client-supplied kill switch actor label")
+        who = _principal(principal)
+        why = _clip(reason, _REASON_LIMIT)
+
+        def _fn(state: dict, events: list) -> None:
+            if not state.get("engaged"):
+                return
+            state["engaged"] = False
+            state["principal"] = ""
+            state["reason"] = ""
+            state["engaged_at"] = None
+            events.append(
+                {"action": "release", "principal": who, "reason": why, "at": _now()}
+            )
+
+        events = self._write(_fn)
+        for event in events:
+            _publish(event)
+        return self.status()
+
+    def refuse_if_engaged(self, surface: str) -> bool:
+        """Return True when ``surface`` must not run."""
+        name = _clip(surface, _SURFACE_LIMIT)
+        try:
+            state = self._store.read_state()
+        except Exception:
+            logger.error("Kill switch store unreadable; failing closed")
+            return True
+        if not state.get("engaged"):
+            return False
+
+        def _fn(current: dict, events: list) -> None:
+            if not current.get("engaged"):
+                return
+            blocked = dict(current.get("blocked") or {})
+            blocked[name] = int(blocked.get(name, 0)) + 1
+            current["blocked"] = blocked
+            events.append(
+                {
+                    "action": "blocked",
+                    "surface": name,
+                    "count": blocked[name],
+                    "principal": current.get("principal") or "",
+                    "at": _now(),
+                }
+            )
+
+        try:
+            events = self._store.mutate(_fn)
+        except Exception:
+            logger.error("Kill switch store update failed; failing closed")
+            return True
+        for event in events:
+            _publish(event)
+        return True
+
+    def refuse_or_raise(self, surface: str) -> None:
+        if self.refuse_if_engaged(surface):
+            raise KillSwitchEngaged(surface)
+
+    def operation(self) -> _OperationContext:
+        """Register cooperative Python work cancelled by :meth:`engage`."""
+        return _OperationContext(self)
+
+    def register_sql(self, connection: Any) -> SqlSlot:
+        """Track a connection so :meth:`engage` can interrupt it."""
+        slot = SqlSlot(connection)
+        with self._local:
+            self._sql.append(slot)
+        if self.is_engaged():
+            slot.interrupt()
+        return slot
+
+    def unregister_sql(self, slot: SqlSlot) -> None:
+        with self._local:
+            try:
+                self._sql.remove(slot)
+            except ValueError:
+                pass
+
+    def active_sql_count(self) -> int:
+        with self._local:
+            return len(self._sql)
+
     def status(self) -> dict:
-        with self._lock:
-            return self._status_locked()
-
-    def reset(self) -> None:
-        """Test hook. Not an operator API."""
-        with self._lock:
-            self._engaged = False
-            self._reason = ""
-            self._actor = ""
-            self._engaged_at = None
-            self._blocked = {}
-            self._audit.clear()
-
-    def _append_locked(self, event: dict) -> None:
-        self._audit.append(event)
-
-    def _status_locked(self) -> dict:
+        try:
+            state = _copy_state(self._store.read_state())
+            audit = list(self._store.read_audit())
+        except Exception:
+            logger.error("Kill switch store unreadable; failing closed")
+            return {
+                "engaged": True,
+                "principal": "fail-closed",
+                "reason": "control store unavailable",
+                "engaged_at": None,
+                "blocked": {},
+                "audit": [],
+                "audit_retained": 0,
+                "store_ok": False,
+            }
         return {
-            "engaged": self._engaged,
-            "actor": self._actor,
-            "reason": self._reason,
-            "engaged_at": self._engaged_at,
-            "blocked": dict(self._blocked),
-            "audit": list(self._audit),
+            "engaged": state["engaged"],
+            "principal": state["principal"],
+            "reason": state["reason"],
+            "engaged_at": state["engaged_at"],
+            "blocked": state["blocked"],
+            "audit": audit[-_STATUS_AUDIT_LIMIT:],
+            "audit_retained": len(audit),
+            "store_ok": True,
         }
 
+    def _write(self, fn: Mutator) -> list:
+        try:
+            return self._store.mutate(fn)
+        except Exception as exc:
+            logger.error("Kill switch store write failed: %s", type(exc).__name__)
+            raise RuntimeError("Kill switch store unavailable.") from exc
 
-_SWITCH = KillSwitch()
+    def _cancel_local(self, principal: str, reason: str) -> None:
+        with self._local:
+            slots = list(self._sql)
+            events = list(self._ops)
+        for event in events:
+            event.set()
+        for slot in slots:
+            slot.interrupt()
+        count = len(slots) + len(events)
+        if count == 0:
+            return
+        record = {
+            "action": "cancel",
+            "principal": principal,
+            "reason": reason,
+            "operations": count,
+            "at": _now(),
+        }
+
+        def _fn(state: dict, events: list) -> None:
+            events.append(record)
+
+        try:
+            written = self._store.mutate(_fn)
+        except Exception:
+            logger.error("Could not persist kill switch cancel audit")
+            return
+        for event in written:
+            _publish(event)
+
+
+_SWITCH: Optional[KillSwitch] = None
+_INIT = threading.Lock()
 
 
 def get_kill_switch() -> KillSwitch:
+    global _SWITCH
+    if _SWITCH is None:
+        with _INIT:
+            if _SWITCH is None:
+                _SWITCH = KillSwitch(store_from_environment())
     return _SWITCH
 
 
-def reset_kill_switch() -> None:
-    """Clear process-local state between tests."""
-    _SWITCH.reset()
+def reset_kill_switch(store: Optional[SwitchStore] = None) -> KillSwitch:
+    """Replace the process switch. Tests use this to isolate state."""
+    global _SWITCH
+    with _INIT:
+        _SWITCH = KillSwitch(store if store is not None else MemoryStore())
+        return _SWITCH
