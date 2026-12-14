@@ -157,7 +157,12 @@ def _require_emergency(authorization: Optional[str]) -> None:
 
 
 def _require_recovery(authorization: Optional[str], release_authorization: Optional[str]) -> None:
-    """Release needs the emergency token and a second recovery token."""
+    """Two-token operational recovery.
+
+    Needs the emergency token and a second recovery token. These are shared
+    secrets. They are not Dual-Key Controlled Recovery: there is no verified
+    person, no duty separation, no incident binding, no expiry, and no replay nonce.
+    """
     _require_emergency(authorization)
     expected = os.getenv("KILL_SWITCH_RELEASE_TOKEN", "").strip()
     if not expected:
@@ -402,7 +407,7 @@ async def kill_switch_release(
     authorization: Optional[str] = Header(default=None),
     x_release_authorization: Optional[str] = Header(default=None),
 ) -> dict:
-    """Resume execution. Requires the emergency token and the recovery token."""
+    """Two-token operational recovery. Requires both tokens. This is not Dual-Key."""
     _require_recovery(authorization, x_release_authorization)
     return _switch_call(
         lambda: get_kill_switch().release(principal="recovery", reason=command.reason)

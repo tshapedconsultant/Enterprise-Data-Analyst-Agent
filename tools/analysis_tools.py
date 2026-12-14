@@ -88,15 +88,16 @@ def execute_python_analysis(code: str, user_query: str = "") -> str:
         logger.warning("Kill switch engaged. Python analysis tool refused.")
         return "ERROR: Kill switch engaged. Execution blocked."
 
-    # Python already running is cooperative: engage() sets the operation flag,
-    # and this wrapper checks it again when the body returns. It is not a thread kill.
+    # The body is not killed. A newer epoch is observed at this checkpoint, and
+    # a finished result is discarded instead of being returned as valid.
     with switch.operation() as op:
         if op.cancelled:
-            return "ERROR: Kill switch engaged. Execution cancelled."
+            switch.request_cancel(op.epoch, "python_tool")
+            return "ERROR: Kill switch epoch advanced. Python execution stopped."
         result = _execute_python_analysis_impl(code, user_query)
         if op.cancelled:
-            switch.refuse_if_engaged("python_tool")
-            return "ERROR: Kill switch engaged. Execution cancelled."
+            switch.record_cooperative_abort("python_tool", op.epoch)
+            return "ERROR: Kill switch epoch advanced. Python result discarded."
         return result
 
 

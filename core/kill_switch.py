@@ -12,10 +12,21 @@ not delete earlier events. ``KILL_SWITCH_AUDIT_PATH``, when set, also appends
 one JSON line per engage, release, cancel, or blocked attempt. Status
 responses show at most the latest 100 events.
 
-In-flight SQL is interrupted with ``sqlite3.Connection.interrupt``. Python
-work is cooperative: ``operation()`` sets a flag that the caller must observe.
-An LLM request that has already been sent is not aborted; the next model call
-checks the switch before it starts.
+Each engage increments a persistent ``epoch``. Release clears ``engaged`` and
+leaves the epoch in place. In-flight work remembers the epoch it started
+with and stops when the stored epoch is newer, even if the switch has already
+been released. A Redis pub/sub notice can wake that check sooner. A lost
+notice does not drop the revocation: the next read of the epoch still sees it.
+
+In-flight SQL is interrupted with ``sqlite3.Connection.interrupt``. That
+outcome is ``execution_terminated``. Python work only notices the epoch at a
+checkpoint and then discards its result. That outcome is
+``cooperative_abort``. The ask itself is ``cancel_requested``. An LLM request
+that has already been sent is not aborted; the next model call checks the
+switch before it starts.
+
+The audit log is append-only. It is not tamper-evident: there is no hash
+chain, no separate writer permission, and no authenticated external store.
 """
 
 from __future__ import annotations
@@ -39,6 +50,7 @@ _PRINCIPAL_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _STATE_KEY = "eda:kill_switch:state"
 _AUDIT_KEY = "eda:kill_switch:audit"
 _LOCK_KEY = "eda:kill_switch:lock"
+_EPOCH_CHANNEL = "eda:kill_switch:epoch"
 
 Mutator = Callable[[dict, list], None]
 
@@ -94,6 +106,7 @@ def _fresh_state() -> dict:
         "reason": "",
         "engaged_at": None,
         "blocked": {},
+        "epoch": 0,
     }
 
 
@@ -105,6 +118,7 @@ def _copy_state(state: dict) -> dict:
         "reason": str(state.get("reason") or ""),
         "engaged_at": state.get("engaged_at"),
         "blocked": {str(key): int(value) for key, value in dict(blocked).items()},
+        "epoch": int(state.get("epoch") or 0),
     }
 
 
@@ -130,10 +144,31 @@ class SwitchStore(Protocol):
 class MemoryStore:
     """Process-local store. Shared only when the same object is injected."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, notify: bool = True) -> None:
         self._lock = threading.Lock()
+        self._listener_lock = threading.Lock()
+        self._notify = notify
+        self._listeners: list = []
         self._state = _fresh_state()
         self._audit: list[dict] = []
+
+    def subscribe_epochs(self, callback) -> None:
+        """Wake ``callback(epoch)`` after a later engage. Not a durability mechanism."""
+        if not self._notify:
+            return
+        with self._listener_lock:
+            self._listeners.append(callback)
+
+    def publish_epoch(self, epoch: int) -> None:
+        if not self._notify:
+            return
+        with self._listener_lock:
+            listeners = list(self._listeners)
+        for callback in listeners:
+            try:
+                callback(int(epoch))
+            except Exception:
+                logger.exception("kill switch epoch listener failed")
 
     def read_state(self) -> dict:
         with self._lock:
@@ -207,12 +242,44 @@ class RedisSwitchStore:
             if current == token:
                 self._client.delete(_LOCK_KEY)
 
+    def publish_epoch(self, epoch: int) -> None:
+        """Best-effort wake-up. A missed publish still leaves the epoch in the state key."""
+        publish = getattr(self._client, "publish", None)
+        if publish is None:
+            return
+        try:
+            publish(_EPOCH_CHANNEL, str(int(epoch)))
+        except Exception:
+            logger.error("kill switch epoch publish failed")
+
+    def subscribe_epochs(self, callback) -> None:
+        if not hasattr(self._client, "pubsub"):
+            return
+
+        def _listen() -> None:
+            try:
+                pubsub = self._client.pubsub(ignore_subscribe_messages=True)
+                pubsub.subscribe(_EPOCH_CHANNEL)
+                while True:
+                    message = pubsub.get_message(timeout=1.0)
+                    if not message or message.get("type") != "message":
+                        continue
+                    try:
+                        callback(int(message["data"]))
+                    except (TypeError, ValueError):
+                        continue
+            except Exception:
+                logger.error("kill switch epoch subscription stopped")
+
+        threading.Thread(target=_listen, name="kill-switch-epoch", daemon=True).start()
+
 
 class SqlSlot:
     """One running read-only connection in this process."""
 
-    def __init__(self, connection: Any) -> None:
+    def __init__(self, connection: Any, epoch: int) -> None:
         self.connection = connection
+        self.epoch = int(epoch)
         self.cancelled = threading.Event()
 
     def interrupt(self) -> None:
@@ -226,35 +293,40 @@ class SqlSlot:
 class Operation:
     """Cooperative cancel flag for in-process Python work."""
 
-    def __init__(self, event: threading.Event, switch: "KillSwitch") -> None:
+    def __init__(self, event: threading.Event, switch: "KillSwitch", epoch: int) -> None:
         self._event = event
         self._switch = switch
+        self.epoch = int(epoch)
 
     @property
     def cancelled(self) -> bool:
         if self._event.is_set():
             return True
-        return self._switch.is_engaged()
+        return self._switch.revoked_since(self.epoch)
 
 
 class _OperationContext:
     def __init__(self, switch: "KillSwitch") -> None:
         self._switch = switch
         self._event = threading.Event()
+        self._epoch = 0
 
     def __enter__(self) -> Operation:
-        if self._switch.is_engaged():
+        try:
+            self._epoch = self._switch._read_epoch()
+        except Exception:
+            self._epoch = -1
+        if self._epoch < 0 or self._switch.revoked_since(self._epoch):
             self._event.set()
         with self._switch._local:
-            self._switch._ops.append(self._event)
-        return Operation(self._event, self._switch)
+            self._switch._ops.append((self._event, self._epoch))
+        return Operation(self._event, self._switch, self._epoch)
 
     def __exit__(self, exc_type, exc, tb) -> None:
         with self._switch._local:
-            try:
-                self._switch._ops.remove(self._event)
-            except ValueError:
-                pass
+            self._switch._ops = [
+                item for item in self._switch._ops if item[0] is not self._event
+            ]
 
 
 def store_from_environment() -> SwitchStore:
@@ -297,7 +369,11 @@ class KillSwitch:
         self._store = store if store is not None else MemoryStore()
         self._local = threading.Lock()
         self._sql: list[SqlSlot] = []
-        self._ops: list[threading.Event] = []
+        self._ops: list[tuple[threading.Event, int]] = []
+        self._requested: set[tuple[int, str]] = set()
+        subscribe = getattr(self._store, "subscribe_epochs", None)
+        if subscribe:
+            subscribe(self._on_remote_epoch)
 
     def is_engaged(self) -> bool:
         try:
@@ -319,6 +395,7 @@ class KillSwitch:
         def _fn(state: dict, events: list) -> None:
             if state.get("engaged"):
                 return
+            state["epoch"] = int(state.get("epoch") or 0) + 1
             state["engaged"] = True
             state["principal"] = who
             state["reason"] = why
@@ -328,6 +405,7 @@ class KillSwitch:
                     "action": "engage",
                     "principal": who,
                     "reason": why,
+                    "epoch": state["epoch"],
                     "at": state["engaged_at"],
                 }
             )
@@ -335,11 +413,19 @@ class KillSwitch:
         try:
             events = self._write(_fn)
         except RuntimeError:
-            self._cancel_local(who, why)
+            self._signal_local(2**31)
             raise
         for event in events:
             _publish(event)
-        self._cancel_local(who, why)
+        epoch = self._epoch_from_events(events)
+        if epoch is None:
+            try:
+                epoch = self._read_epoch()
+            except Exception:
+                epoch = None
+        if epoch is not None:
+            self._signal_local(epoch)
+            self._notify_epoch(epoch)
         return self.status()
 
     def release(self, *, reason: str, principal: str = "recovery", actor: str = "") -> dict:
@@ -392,6 +478,7 @@ class KillSwitch:
                     "surface": name,
                     "count": blocked[name],
                     "principal": current.get("principal") or "",
+                    "epoch": int(current.get("epoch") or 0),
                     "at": _now(),
                 }
             )
@@ -409,16 +496,36 @@ class KillSwitch:
         if self.refuse_if_engaged(surface):
             raise KillSwitchEngaged(surface)
 
+    def revoked_since(self, epoch: int) -> bool:
+        """True when ``epoch`` is older than the stored generation, or the store is down.
+
+        A release does not make this false again. Only a slot that started at
+        the current epoch is clear to continue.
+        """
+        try:
+            state = self._store.read_state()
+        except Exception:
+            logger.error("Kill switch store unreadable; failing closed")
+            return True
+        if state.get("engaged"):
+            return True
+        return int(state.get("epoch") or 0) > int(epoch)
+
     def operation(self) -> _OperationContext:
-        """Register cooperative Python work cancelled by :meth:`engage`."""
+        """Register cooperative Python work cancelled by a newer epoch."""
         return _OperationContext(self)
 
     def register_sql(self, connection: Any) -> SqlSlot:
-        """Track a connection so :meth:`engage` can interrupt it."""
-        slot = SqlSlot(connection)
+        """Track a connection so a newer epoch can interrupt it."""
+        try:
+            epoch = self._read_epoch()
+        except Exception:
+            epoch = -1
+        slot = SqlSlot(connection, epoch)
         with self._local:
             self._sql.append(slot)
-        if self.is_engaged():
+        if epoch < 0 or self.revoked_since(epoch):
+            self.request_cancel(max(epoch, 0), "sql_execute")
             slot.interrupt()
         return slot
 
@@ -445,6 +552,7 @@ class KillSwitch:
                 "reason": "control store unavailable",
                 "engaged_at": None,
                 "blocked": {},
+                "epoch": None,
                 "audit": [],
                 "audit_retained": 0,
                 "store_ok": False,
@@ -455,6 +563,7 @@ class KillSwitch:
             "reason": state["reason"],
             "engaged_at": state["engaged_at"],
             "blocked": state["blocked"],
+            "epoch": state["epoch"],
             "audit": audit[-_STATUS_AUDIT_LIMIT:],
             "audit_retained": len(audit),
             "store_ok": True,
@@ -467,22 +576,73 @@ class KillSwitch:
             logger.error("Kill switch store write failed: %s", type(exc).__name__)
             raise RuntimeError("Kill switch store unavailable.") from exc
 
-    def _cancel_local(self, principal: str, reason: str) -> None:
+    def request_cancel(self, epoch: int, surface: str) -> None:
+        """Record that this process asked ``surface`` to stop for ``epoch``.
+
+        One row per process, epoch, and surface. This is the ask, not proof
+        that the work stopped.
+        """
+        key = (int(epoch), surface)
         with self._local:
-            slots = list(self._sql)
-            events = list(self._ops)
+            if key in self._requested:
+                return
+            self._requested.add(key)
+        self._append_outcome("cancel_requested", surface, int(epoch))
+
+    def record_cooperative_abort(self, surface: str, epoch: int) -> None:
+        """The body finished, or reached a checkpoint, and its result was discarded."""
+        self._append_outcome("cooperative_abort", surface, int(epoch))
+
+    def record_execution_terminated(self, surface: str, epoch: int) -> None:
+        """SQLite stopped the running statement after ``interrupt()``."""
+        self._append_outcome("execution_terminated", surface, int(epoch))
+
+    def _read_epoch(self) -> int:
+        return int(self._store.read_state().get("epoch") or 0)
+
+    def _epoch_from_events(self, events: list) -> Optional[int]:
         for event in events:
-            event.set()
+            if event.get("action") == "engage" and "epoch" in event:
+                return int(event["epoch"])
+        return None
+
+    def _notify_epoch(self, epoch: int) -> None:
+        publish = getattr(self._store, "publish_epoch", None)
+        if publish is None:
+            return
+        try:
+            publish(int(epoch))
+        except Exception:
+            logger.error("kill switch epoch notification failed")
+
+    def _on_remote_epoch(self, epoch: int) -> None:
+        try:
+            self._signal_local(int(epoch))
+        except Exception:
+            logger.exception("kill switch epoch signal failed")
+
+    def _signal_local(self, epoch: int) -> None:
+        with self._local:
+            slots = [slot for slot in self._sql if slot.epoch < epoch]
+            ops = [item for item in self._ops if item[1] < epoch]
+        sql_hit = False
         for slot in slots:
             slot.interrupt()
-        count = len(slots) + len(events)
-        if count == 0:
-            return
+            sql_hit = True
+        python_hit = False
+        for event, _seen in ops:
+            event.set()
+            python_hit = True
+        if sql_hit:
+            self.request_cancel(epoch, "sql_execute")
+        if python_hit:
+            self.request_cancel(epoch, "python_tool")
+
+    def _append_outcome(self, action: str, surface: str, epoch: int) -> None:
         record = {
-            "action": "cancel",
-            "principal": principal,
-            "reason": reason,
-            "operations": count,
+            "action": action,
+            "surface": _clip(surface, _SURFACE_LIMIT),
+            "epoch": int(epoch),
             "at": _now(),
         }
 
@@ -492,7 +652,7 @@ class KillSwitch:
         try:
             written = self._store.mutate(_fn)
         except Exception:
-            logger.error("Could not persist kill switch cancel audit")
+            logger.error("Could not persist kill switch outcome")
             return
         for event in written:
             _publish(event)

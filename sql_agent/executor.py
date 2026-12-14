@@ -11,9 +11,10 @@ independent layers of protection, none of which trust the upstream agents:
   maximum, so a query can never stream an unbounded result set.
 * **Statement timeout** - a watchdog interrupts the connection if a query runs
   longer than the configured wall-clock budget.
-* **Kill switch** - a query that is already running is registered and
-  interrupted when the switch engages. A watcher also polls the shared store
-  so another process's engage is observed.
+* **Kill switch** - a running query remembers the epoch it started with. A
+  watcher polls that epoch and interrupts the connection when a newer epoch
+  is stored, even if the switch has already been released. A pub/sub notice
+  only wakes the check sooner.
 
 Execution errors are normalised into :class:`QueryExecutionError` so the
 pipeline's retry loop can feed a clean message back to the SQL generator.
@@ -162,11 +163,19 @@ class ReadOnlyQueryExecutor:
 
         def _watch_switch() -> None:
             while not stop.wait(0.05):
+                if slot.cancelled.is_set():
+                    return
                 try:
-                    halted = get_kill_switch().is_engaged()
+                    revoked = get_kill_switch().revoked_since(slot.epoch)
                 except Exception:
-                    halted = True
-                if halted or slot.cancelled.is_set():
+                    revoked = True
+                if revoked:
+                    switch = get_kill_switch()
+                    try:
+                        epoch = switch._read_epoch()
+                    except Exception:
+                        epoch = slot.epoch
+                    switch.request_cancel(max(epoch, slot.epoch), "sql_execute")
                     slot.interrupt()
                     return
 
@@ -178,21 +187,25 @@ class ReadOnlyQueryExecutor:
         watcher.start()
         start = time.perf_counter()
         try:
-            if slot.cancelled.is_set():
-                get_kill_switch().refuse_if_engaged("sql_execute")
+            if slot.cancelled.is_set() or get_kill_switch().revoked_since(slot.epoch):
                 raise QueryExecutionError(
-                    "Kill switch engaged. SQL execution cancelled."
+                    "Kill switch epoch advanced. SQL execution terminated."
                 )
             cursor = conn.execute(safe_sql)
             columns = [d[0] for d in cursor.description] if cursor.description else []
             rows = cursor.fetchall()
+            if slot.cancelled.is_set() or get_kill_switch().revoked_since(slot.epoch):
+                get_kill_switch().record_cooperative_abort("sql_execute", slot.epoch)
+                raise QueryExecutionError(
+                    "Kill switch epoch advanced. SQL result discarded."
+                )
         except QueryExecutionError:
             raise
         except sqlite3.Error as e:
-            if slot.cancelled.is_set() or get_kill_switch().is_engaged():
-                get_kill_switch().refuse_if_engaged("sql_execute")
+            if slot.cancelled.is_set() or get_kill_switch().revoked_since(slot.epoch):
+                get_kill_switch().record_execution_terminated("sql_execute", slot.epoch)
                 raise QueryExecutionError(
-                    "Kill switch engaged. SQL execution cancelled."
+                    "Kill switch epoch advanced. SQL execution terminated."
                 ) from e
             if timed_out.is_set():
                 raise QueryExecutionError(

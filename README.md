@@ -238,9 +238,9 @@ These three controls are not interchangeable:
 2. `decide_next_step()` — which node is next, by rules.
 3. `passes_execution_gate()` — whether dispatch is authorized (`last_error`, confidence, `uncertainty_flags`, kill switch).
 
-`route_after_supervisor()` does not cover flow B. `SQLAnalyticsPipeline.run()` checks the kill switch before the graph, and again before the planner, generator, and synthesizer. `ReadOnlyQueryExecutor` refuses a new statement and interrupts one that is already running. `execute_python_analysis` checks before it starts and again when the body returns; that cancel is cooperative, not a thread kill. A model call that has already been sent is not aborted.
+`route_after_supervisor()` does not cover flow B. `SQLAnalyticsPipeline.run()` checks the kill switch before the graph, and again before the planner, generator, and synthesizer. A running SQL statement remembers the epoch it started with. `interrupt()` runs when a newer epoch is stored, including when the switch was released before this process polled. That outcome is `execution_terminated`. `execute_python_analysis` does not kill the body; if the epoch moved, it discards the result (`cooperative_abort`). The ask is `cancel_requested`. A model call that has already been sent is not aborted.
 
-`POST /ops/kill-switch/engage` needs `KILL_SWITCH_TOKEN` only, so an emergency halt is not delayed. `POST /ops/kill-switch/release` also needs `KILL_SWITCH_RELEASE_TOKEN`. A name in the JSON body is ignored. With `KILL_SWITCH_BACKEND=memory` (the default) the state is local to the process and a restart clears it. With `redis`, workers share the store, and a failed read or write is treated as engaged. These are two shared secrets plus an optional Redis key, not per-operator identity and not an external audit system.
+`POST /ops/kill-switch/engage` needs `KILL_SWITCH_TOKEN` only, so an emergency halt is not delayed. `POST /ops/kill-switch/release` also needs `KILL_SWITCH_RELEASE_TOKEN`. That pair is two-token operational recovery: two shared secrets. It is not Dual-Key Controlled Recovery, which would require verified people, separate duties, an incident and a recovery artifact, expiry, and replay protection. A name in the JSON body is ignored. Each engage increments a persistent epoch. Release does not roll it back. Redis pub/sub can wake a worker sooner; the epoch read is what decides. With `KILL_SWITCH_BACKEND=memory` (the default) the state is local to the process and a restart clears it. With `redis`, workers share the store, and a failed read or write is treated as engaged. The audit log is append-only. It is not tamper-evident.
 
 ```text
 Flow A: Supervisor.decide()
@@ -564,7 +564,7 @@ All settings live in [`config/settings.py`](config/settings.py) and can be overr
 | `SQL_CACHE_BACKEND` | ❌ | `memory` | `memory` or `redis` for the question→SQL cache |
 | `REDIS_URL` | ❌ | `redis://localhost:6379/0` | Redis URL when `SQL_CACHE_BACKEND=redis` |
 | `KILL_SWITCH_TOKEN` | ❌ | unset | Emergency token for `/ops/kill-switch`. Unset refuses control-plane reads and engage |
-| `KILL_SWITCH_RELEASE_TOKEN` | ❌ | unset | Second token required only to release. Unset keeps a halt from being cleared over HTTP |
+| `KILL_SWITCH_RELEASE_TOKEN` | ❌ | unset | Second token for two-token operational recovery. Unset keeps a halt from being cleared over HTTP |
 | `KILL_SWITCH_BACKEND` | ❌ | `memory` | `memory` or `redis`. Redis fails closed when the store is unreachable |
 | `KILL_SWITCH_REDIS_URL` | ❌ | `REDIS_URL` | Redis URL for the kill switch when the backend is `redis` |
 | `KILL_SWITCH_AUDIT_PATH` | ❌ | unset | Optional append-only JSONL file. Not an external audit system |

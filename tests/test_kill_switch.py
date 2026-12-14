@@ -363,7 +363,7 @@ def test_python_tool_checkpoint_cancels_an_active_call(monkeypatch):
     get_kill_switch().engage(principal="emergency", reason="stop tool")
     thread.join(2)
     assert holder
-    assert holder[0].startswith("ERROR: Kill switch engaged. Execution cancelled.")
+    assert holder[0].startswith("ERROR: Kill switch epoch advanced. Python result discarded.")
 
 
 def _slow_sql() -> str:
@@ -396,7 +396,7 @@ def test_engage_interrupts_active_sql(db_path):
     get_kill_switch().engage(principal="emergency", reason="stop query")
     thread.join(8)
     assert not thread.is_alive()
-    assert errors and "cancelled" in errors[0].lower()
+    assert errors and "epoch advanced" in errors[0]
     assert "WITH RECURSIVE" not in str(get_kill_switch().status()["audit"])
 
 
@@ -412,7 +412,7 @@ def test_other_controller_engage_interrupts_active_sql(db_path):
     other.engage(principal="emergency", reason="stop from other process")
     thread.join(8)
     assert not thread.is_alive()
-    assert errors and "cancelled" in errors[0].lower()
+    assert errors and "epoch advanced" in errors[0]
 
 
 def test_analyze_sql_halts_before_the_pipeline(monkeypatch):
@@ -504,6 +504,81 @@ def test_pipeline_stops_before_the_next_model_call(db_path):
     assert generator.calls == 0
     assert state["status"] == "failed"
     assert state["history"] == ["kill_switch: sql_generator"]
+
+
+def test_epoch_survives_release_and_still_revokes_older_work():
+    from core.kill_switch import KillSwitch, MemoryStore
+
+    store = MemoryStore(notify=False)
+    watcher = KillSwitch(store)
+    other = KillSwitch(store)
+    other.engage(principal="emergency", reason="halt")
+    other.release(principal="recovery", reason="clear")
+    assert other.is_engaged() is False
+    assert watcher.status()["epoch"] == 1
+    assert watcher.revoked_since(0) is True
+    assert watcher.revoked_since(1) is False
+    other.engage(principal="emergency", reason="again")
+    assert watcher.status()["epoch"] == 2
+    assert watcher.is_engaged() is True
+
+
+def test_release_before_poll_still_stops_in_flight_sql(db_path):
+    from core.kill_switch import KillSwitch, MemoryStore
+
+    store = MemoryStore(notify=False)
+    reset_kill_switch(store)
+    other = KillSwitch(store)
+    errors: list[str] = []
+    thread = _run_slow_sql(db_path, errors)
+    assert get_kill_switch().active_sql_count() >= 1
+    other.engage(principal="emergency", reason="halt")
+    other.release(principal="recovery", reason="clear")
+    assert get_kill_switch().is_engaged() is False
+    assert get_kill_switch().revoked_since(0) is True
+    thread.join(8)
+    assert not thread.is_alive()
+    assert errors and "epoch advanced" in errors[0]
+    actions = [event["action"] for event in get_kill_switch().status()["audit"]]
+    assert "engage" in actions
+    assert "release" in actions
+    assert "cancel_requested" in actions
+    assert "WITH RECURSIVE" not in str(get_kill_switch().status()["audit"])
+
+
+def test_python_discard_is_cooperative_abort(monkeypatch):
+    started = threading.Event()
+
+    def slow(code, user_query=""):
+        started.set()
+        while get_kill_switch().status()["epoch"] == 0:
+            time.sleep(0.01)
+        return "ANALYSIS: should not be returned"
+
+    monkeypatch.setattr("tools.analysis_tools._execute_python_analysis_impl", slow)
+    holder: list[str] = []
+
+    def run() -> None:
+        holder.append(
+            execute_python_analysis.invoke(
+                {"code": "df.describe()", "user_query": "revenue"}
+            )
+        )
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert started.wait(1)
+    get_kill_switch().engage(principal="emergency", reason="halt")
+    get_kill_switch().release(principal="recovery", reason="clear")
+    thread.join(2)
+    assert holder
+    assert holder[0].startswith(
+        "ERROR: Kill switch epoch advanced. Python result discarded."
+    )
+    actions = [event["action"] for event in get_kill_switch().status()["audit"]]
+    assert "cooperative_abort" in actions
+    assert "execution_terminated" not in actions
+    assert get_kill_switch().is_engaged() is False
 
 
 def test_worker_does_not_start_a_model_call_when_engaged():
